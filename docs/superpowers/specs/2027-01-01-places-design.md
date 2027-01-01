@@ -1,6 +1,6 @@
 # Places: save a shop on a walk and find it again
 
-Status: waiting for Bjarne's approval
+Status: approved
 
 ## Why
 
