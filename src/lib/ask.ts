@@ -8,7 +8,7 @@ export type Answer = {
 	kind: QuestionKind;
 	summary: string;
 	entries: TimelineEntry[];
-	/** True when no entry matched every word and the entries are only the closest ones. */
+	/** True when no entry matched every word. The summary says so, and the entries are only the closest ones. */
 	partial?: boolean;
 	shopping?: TimelineEntry[];
 };
@@ -89,9 +89,23 @@ function searchableText(entry: TimelineEntry) {
 		.join(' ');
 }
 
+/** "keramik" finds "keramikbutik", but "bil" is not "billet" and "med" is not "medicin". */
+function sameWord(saved: string, asked: string) {
+	if (saved === asked) return true;
+	if (asked.length >= 4 && saved.startsWith(asked)) return true;
+	return saved.length >= 4 && asked.length - saved.length <= 3 && asked.startsWith(saved);
+}
+
 function matchCount(entry: TimelineEntry, terms: string[]) {
 	const stems = words(searchableText(entry)).map(stem);
-	return terms.filter((term) => stems.some((word) => word.startsWith(term) || (word.length >= 3 && term.startsWith(word)))).length;
+	return terms.filter((term) => stems.some((word) => sameWord(word, term))).length;
+}
+
+/** True for what was written down as it happened, marked done, or on the calendar for a day that has passed. */
+export function isNoted(entry: TimelineEntry, todayKey: string) {
+	const key = entryDateKey(entry);
+	if (entry.destination === 'Reminder') return entry.status === 'Completed';
+	return entry.destination === 'Timeline' ? key <= todayKey : key < todayKey;
 }
 
 function sortKey(entry: TimelineEntry) {
@@ -122,6 +136,19 @@ function when(entry: TimelineEntry, todayKey: string) {
 function ago(key: string, todayKey: string) {
 	const days = daysBetween(key, todayKey);
 	return days === 0 ? 'today' : days === 1 ? 'yesterday' : days < 0 ? `in ${-days} days` : `${days} days ago`;
+}
+
+const lowerFirst = (value: string) => value.replace(/^(?:Today|Tomorrow|Yesterday)/, (day) => day.toLowerCase());
+
+/** Repeats the user's own words, so a "not" in the sentence is never lost in a yes or no. */
+function quote(entry: TimelineEntry, todayKey: string) {
+	const day = lowerFirst(when(entry, todayKey));
+	if (entry.destination === 'Reminder') {
+		return `${entry.status === 'Completed' ? 'Marked done' : 'Not marked done'}: “${entry.transcript}”, planned for ${day}.`;
+	}
+	if (!isNoted(entry, todayKey)) return `Planned for ${day}: “${entry.transcript}”.`;
+	if (entry.destination === 'Calendar') return `On your calendar for ${day}: “${entry.transcript}”.`;
+	return `You noted ${entry.scheduledDate && entry.scheduledDate !== todayKey ? 'for ' : ''}${day}: “${entry.transcript}”.`;
 }
 
 function average(values: number[]) {
@@ -165,9 +192,14 @@ export function answerQuestion(question: Question, timeline: TimelineEntry[], to
 	}
 
 	const { matches, partial } = findMatches(traces, question.terms);
-	const past = newestFirst(matches.filter((entry) => entryDateKey(entry) <= todayKey));
-	const future = oldestFirst(matches.filter((entry) => entryDateKey(entry) > todayKey || (entryDateKey(entry) === todayKey && entry.destination !== 'Timeline')));
-	const lastLine = past[0] ? `Last time: ${when(past[0], todayKey)}, ${ago(entryDateKey(past[0]), todayKey)}.` : '';
+	const noted = newestFirst(matches.filter((entry) => isNoted(entry, todayKey)));
+	const planned = oldestFirst(matches.filter((entry) => !isNoted(entry, todayKey)));
+	const upcoming = planned.filter((entry) => entryDateKey(entry) >= todayKey);
+	const plan = upcoming[0] ?? planned[planned.length - 1];
+	const lastLine = noted[0]
+		? `Last time: ${when(noted[0], todayKey)}, ${ago(entryDateKey(noted[0]), todayKey)}. “${noted[0].transcript}”.`
+		: '';
+	const planLine = plan ? quote(plan, todayKey) : '';
 
 	if (!matches.length) {
 		return {
@@ -177,8 +209,17 @@ export function answerQuestion(question: Question, timeline: TimelineEntry[], to
 		};
 	}
 
+	if (partial) {
+		return {
+			kind: question.kind,
+			summary: `Nothing certain about ${topic}. These are the closest.`,
+			entries: [...noted, ...planned].slice(0, 5),
+			partial
+		};
+	}
+
 	if (question.kind === 'trend') {
-		const scored = past.filter((entry) => wellbeingScoreOf(entry) !== undefined);
+		const scored = noted.filter((entry) => wellbeingScoreOf(entry) !== undefined);
 		if (scored.length) {
 			const today = parseDateKey(todayKey);
 			const inWindow = (entry: TimelineEntry, fromDays: number, toDays: number) => {
@@ -196,28 +237,30 @@ export function answerQuestion(question: Question, timeline: TimelineEntry[], to
 				: `No scores for ${name} in the last 7 days. Latest: ${format(wellbeingScoreOf(latest)!)}, ${ago(entryDateKey(latest), todayKey)}.`;
 			return { kind: 'trend', summary, entries: scored.slice(0, 7), partial };
 		}
-		return { kind: 'last', summary: lastLine || `Nothing scored for ${topic} yet.`, entries: past.slice(0, 5), partial };
+		return { kind: 'last', summary: lastLine || planLine, entries: (noted.length ? noted : planned).slice(0, 5), partial };
 	}
 
 	if (question.kind === 'next') {
-		if (future[0]) return { kind: 'next', summary: `Next: ${when(future[0], todayKey)}, ${ago(entryDateKey(future[0]), todayKey)}.`, entries: future.slice(0, 5), partial };
-		return { kind: 'next', summary: `Nothing planned for ${topic}. ${lastLine}`.trim(), entries: past.slice(0, 3), partial };
+		if (upcoming[0]) {
+			return { kind: 'next', summary: `Next: ${when(upcoming[0], todayKey)}, ${ago(entryDateKey(upcoming[0]), todayKey)}.`, entries: upcoming.slice(0, 5), partial };
+		}
+		return { kind: 'next', summary: `Nothing planned for ${topic}. ${lastLine || planLine}`.trim(), entries: [...noted, ...planned].slice(0, 3), partial };
 	}
 
 	if (question.kind === 'today') {
-		const today = past.filter((entry) => entryDateKey(entry) === todayKey);
-		if (today[0]) return { kind: 'today', summary: `Yes, ${when(today[0], todayKey).replace(/^Today/, 'today')}.`, entries: today.slice(0, 5), partial };
-		return { kind: 'today', summary: `Not today. ${lastLine}`.trim(), entries: past.slice(0, 3), partial };
+		const today = noted.filter((entry) => entryDateKey(entry) === todayKey);
+		if (today[0]) return { kind: 'today', summary: quote(today[0], todayKey), entries: today.slice(0, 5), partial };
+		return { kind: 'today', summary: `Nothing noted today. ${lastLine || planLine}`.trim(), entries: [...noted, ...planned].slice(0, 3), partial };
 	}
 
 	if (question.kind === 'where') {
-		const latest = newestFirst(matches)[0];
-		return { kind: 'where', summary: `Latest: “${latest.transcript}” (${when(latest, todayKey)}).`, entries: newestFirst(matches).slice(0, 3), partial };
+		const mentions = [...noted, ...upcoming, ...planned.filter((entry) => !upcoming.includes(entry))];
+		return { kind: 'where', summary: quote(mentions[0], todayKey), entries: mentions.slice(0, 3), partial };
 	}
 
 	if (question.kind === 'search') {
 		return { kind: 'search', summary: `${matches.length} ${matches.length === 1 ? 'trace mentions' : 'traces mention'} ${topic}.`, entries: newestFirst(matches).slice(0, 5), partial };
 	}
 
-	return { kind: 'last', summary: lastLine || `Only planned so far: ${when(future[0], todayKey)}.`, entries: (past.length ? past : future).slice(0, 5), partial };
+	return { kind: 'last', summary: lastLine || `Never noted. ${planLine}`.trim(), entries: (noted.length ? noted : planned).slice(0, 5), partial };
 }
