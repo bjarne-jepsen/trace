@@ -51,12 +51,16 @@ export type EntryDraft = {
 	locationCapturedAt?: string;
 	mapsSearchUrl?: string;
 	mapsPinUrl?: string;
+	/** Photos are stored apart from the entry, under these IDs. */
+	photoIds?: string[];
 };
 
 export type TimelineEntry = EntryDraft & {
 	id: string;
 	time: string;
 	capturedAt: string;
+	/** When the user last changed the entry. Restoring a backup keeps the newest version. */
+	updatedAt?: string;
 };
 
 const alternation = (values: string[]) => [...values].sort((left, right) => right.length - left.length).join('|');

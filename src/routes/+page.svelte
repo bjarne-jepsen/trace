@@ -10,6 +10,8 @@
 		type TimelineEntry
 	} from '$lib/entry';
 	import { deleteLocalEntry, listLocalEntries, saveLocalEntries, saveLocalEntry } from '$lib/local-entries';
+	import { createBackup, planRestore, readBackup } from '$lib/backup';
+	import { getPhoto, listPhotoIds, savePhoto } from '$lib/photos';
 	import { dateKeyAfter, describeSchedule, localDateKey, parseDateKey, relativeDayLabel } from '$lib/dates';
 	import {
 		COMMAND_CATEGORIES,
@@ -37,13 +39,6 @@
 		kind: 'date' | 'time';
 		question: string;
 		help: string;
-	};
-	type TraceBackup = {
-		app: 'Trace';
-		version: 1;
-		exportedAt: string;
-		entries: TimelineEntry[];
-		commands?: CommandWord[];
 	};
 	type PlaceLocationTarget = 'draft' | 'edit';
 	type PlaceLocationState = 'idle' | 'requesting' | 'attached' | 'error';
@@ -134,6 +129,7 @@
 	let backupMessage = $state('');
 	let backupError = $state('');
 	let restoringBackup = $state(false);
+	let exportingBackup = $state(false);
 	let lastBackupAt = $state('');
 	let placeLocationState = $state<PlaceLocationState>('idle');
 	let placeLocationMessage = $state('');
@@ -788,7 +784,7 @@
 			}
 			toSave.push(
 				match
-					? { ...match, status: 'Planned', capturedAt, time }
+					? { ...match, status: 'Planned', capturedAt, time, updatedAt: capturedAt }
 					: {
 							id: crypto.randomUUID(),
 							category: 'Shopping',
@@ -830,7 +826,11 @@
 	}
 
 	async function toggleShoppingItem(entry: TimelineEntry) {
-		const updated: TimelineEntry = { ...entry, status: entry.status === 'Completed' ? 'Planned' : 'Completed' };
+		const updated: TimelineEntry = {
+			...entry,
+			status: entry.status === 'Completed' ? 'Planned' : 'Completed',
+			updatedAt: new Date().toISOString()
+		};
 		try {
 			await saveLocalEntry(updated);
 			timeline = timeline.map((item) => (item.id === updated.id ? updated : item));
@@ -1048,46 +1048,35 @@
 		editInterpretationMessage = '';
 	}
 
-	function isBackupEntry(value: unknown): value is TimelineEntry {
-		if (!value || typeof value !== 'object') return false;
-		const entry = value as Record<string, unknown>;
-		return (
-			typeof entry.id === 'string' &&
-			typeof entry.category === 'string' &&
-			entryCategories.includes(entry.category as EntryCategory) &&
-			typeof entry.title === 'string' &&
-			typeof entry.detail === 'string' &&
-			typeof entry.when === 'string' &&
-			typeof entry.transcript === 'string' &&
-			typeof entry.time === 'string' &&
-			typeof entry.capturedAt === 'string' &&
-			!Number.isNaN(Date.parse(entry.capturedAt))
-		);
-	}
+	const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-	function exportBackup() {
+	async function exportBackup() {
+		if (exportingBackup) return;
 		backupError = '';
-		const exportedAt = new Date().toISOString();
-		const backup: TraceBackup = {
-			app: 'Trace',
-			version: 1,
-			exportedAt,
-			entries: timeline,
-			commands
-		};
-		const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-		const url = URL.createObjectURL(blob);
-		const link = document.createElement('a');
-		link.href = url;
-		link.download = `trace-backup-${exportedAt.slice(0, 10)}.json`;
-		link.style.display = 'none';
-		document.body.append(link);
-		link.click();
-		link.remove();
-		window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-		lastBackupAt = exportedAt;
-		window.localStorage.setItem('trace-last-backup-at', exportedAt);
-		backupMessage = `${timeline.length} ${timeline.length === 1 ? 'entry' : 'entries'} exported.`;
+		backupMessage = '';
+		exportingBackup = true;
+		try {
+			const exportedAt = new Date().toISOString();
+			// Read from storage, not from the screen: if the entries could not be opened, an empty backup must not look fine.
+			const entries = await listLocalEntries();
+			const { file, missingPhotos } = await createBackup({ entries, commands, exportedAt, readPhoto: getPhoto });
+			const url = URL.createObjectURL(file);
+			const link = document.createElement('a');
+			link.href = url;
+			link.download = `trace-backup-${localDateKey(new Date())}.zip`;
+			link.style.display = 'none';
+			document.body.append(link);
+			link.click();
+			link.remove();
+			window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+			lastBackupAt = exportedAt;
+			window.localStorage.setItem('trace-last-backup-at', exportedAt);
+			backupMessage = `${plural(entries.length, 'entry', 'entries')} exported.${missingPhotos ? ` ${plural(missingPhotos, 'photo was', 'photos were')} missing on this device.` : ''}`;
+		} catch {
+			backupError = 'The backup could not be made, and nothing was exported. Please try again.';
+		} finally {
+			exportingBackup = false;
+		}
 	}
 
 	async function restoreBackup(event: Event) {
@@ -1096,31 +1085,36 @@
 		if (!file) return;
 		backupError = '';
 		backupMessage = '';
-		if (file.size > 5 * 1024 * 1024) {
-			backupError = 'That backup is too large for Trace to restore safely.';
-			input.value = '';
-			return;
-		}
 		restoringBackup = true;
 		try {
-			const parsed = JSON.parse(await file.text()) as unknown;
-			const candidate = Array.isArray(parsed)
-				? parsed
-				: parsed && typeof parsed === 'object' && Array.isArray((parsed as { entries?: unknown }).entries)
-					? (parsed as { entries: unknown[] }).entries
-					: null;
-			if (!candidate || candidate.length > 10000 || !candidate.every(isBackupEntry)) {
-				throw new Error('Invalid Trace backup');
+			const backup = await readBackup(file).catch(() => null);
+			if (!backup) {
+				backupError = 'Trace could not read that file. Choose a backup that was exported from Trace.';
+				return;
 			}
-			await saveLocalEntries(candidate);
-			timeline = await listLocalEntries();
+			const plan = planRestore(await listLocalEntries(), backup.entries);
+			// Photos first, so no entry ever points to a photo that was not saved.
+			const known = new Set(await listPhotoIds());
+			let damagedPhotos = 0;
+			for (const photo of backup.photos) {
+				if (known.has(photo.id)) continue;
+				const data = await photo.read().catch(() => null);
+				if (data) await savePhoto(photo.id, data);
+				else damagedPhotos += 1;
+			}
+			if (plan.save.length) await saveLocalEntries(plan.save);
+			await loadStoredEntries();
 			// Command words from the backup are added; words already here keep their current category.
-			const restoredCommands = Array.isArray(parsed) ? null : normalizeCommands((parsed as { commands?: unknown }).commands);
-			const addedCommands = (restoredCommands ?? []).filter((command) => !commandProblem(command.word, commands));
+			const addedCommands = backup.commands.filter((command) => !commandProblem(command.word, commands));
 			if (addedCommands.length) saveCommands([...commands, ...addedCommands]);
-			backupMessage = `${candidate.length} ${candidate.length === 1 ? 'entry' : 'entries'} merged into this device${addedCommands.length ? `, plus ${addedCommands.length} command ${addedCommands.length === 1 ? 'word' : 'words'}` : ''}.`;
+			backupMessage = [
+				`${plan.added} added, ${plan.updated} updated, ${plan.kept} already up to date.`,
+				addedCommands.length ? `${plural(addedCommands.length, 'command word', 'command words')} added.` : '',
+				backup.skipped ? `${plural(backup.skipped, 'damaged entry was', 'damaged entries were')} skipped.` : '',
+				damagedPhotos ? `${plural(damagedPhotos, 'damaged photo was', 'damaged photos were')} skipped.` : ''
+			].filter(Boolean).join(' ');
 		} catch {
-			backupError = 'Trace could not read that backup. Choose an unmodified Trace JSON backup.';
+			backupError = 'The backup could not be saved on this device. It may be out of space. Nothing already here was deleted.';
 		} finally {
 			restoringBackup = false;
 			input.value = '';
@@ -1385,7 +1379,8 @@
 			classificationReason: categoryChanged ? 'Category changed after capture' : editingEntry.classificationReason,
 			calendar: editingEntry.destination === 'Calendar',
 			reminder: editingEntry.destination === 'Reminder',
-			eventTime: scheduledTime
+			eventTime: scheduledTime,
+			updatedAt: new Date().toISOString()
 		};
 		if (updated.category === 'Place') {
 			updated.placeAddress = updated.placeAddress?.trim() || undefined;
@@ -1424,7 +1419,8 @@
 		if (entry.destination !== 'Reminder') return;
 		const updated: TimelineEntry = {
 			...entry,
-			status: 'Completed'
+			status: 'Completed',
+			updatedAt: new Date().toISOString()
 		};
 		try {
 			await saveLocalEntry(updated);
@@ -1703,10 +1699,10 @@
 					<div class="data-summary"><article><span>Entries</span><strong>{timeline.length}</strong></article><article><span>Storage</span><strong>This device</strong>{#if storagePersisted !== null}<small>{storagePersisted ? 'Protected from automatic clean-up' : 'Chrome may clear it if space runs low'}</small>{/if}</article></div>
 					<div class="backup-status"><span class={{ ready: Boolean(lastBackupAt) }}>{lastBackupAt ? '✓' : '!'}</span><div><b>{formatLastBackup()}</b><small>A backup protects your timeline if Chrome’s site data is cleared.</small></div></div>
 					<div class="data-actions">
-						<button type="button" onclick={exportBackup}><span>↓</span><div><b>Export backup</b><small>Download every entry as a Trace JSON file</small></div></button>
-						<label class={{ disabled: restoringBackup }}><span>↑</span><div><b>{restoringBackup ? 'Restoring…' : 'Restore backup'}</b><small>Merge a previous Trace backup into this device</small></div><input type="file" accept="application/json,.json" disabled={restoringBackup} onchange={restoreBackup} /></label>
+						<button type="button" onclick={exportBackup} disabled={exportingBackup}><span>↓</span><div><b>{exportingBackup ? 'Exporting…' : 'Export backup'}</b><small>One file with every entry, position and photo. It is not encrypted.</small></div></button>
+						<label class={{ disabled: restoringBackup }}><span>↑</span><div><b>{restoringBackup ? 'Restoring…' : 'Restore backup'}</b><small>Merge a previous Trace backup into this device</small></div><input type="file" accept="application/zip,.zip,application/json,.json" disabled={restoringBackup} onchange={restoreBackup} /></label>
 					</div>
-					<p class="merge-note"><span>i</span>Restore never deletes current entries. Matching IDs are updated and everything else is merged.</p>
+					<p class="merge-note"><span>i</span>Restore never deletes anything. If an entry is in both places, the newest version is kept.</p>
 					<section class="command-settings" aria-labelledby="command-settings-title">
 						<h3 id="command-settings-title">Command words</h3>
 						<p>Start a capture with one of these words and Trace uses its category without guessing. “Tinnitus 6” saves a score of 6, “Løb 35” saves 35 minutes.</p>
