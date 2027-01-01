@@ -80,9 +80,9 @@ describe('answers come from your own entries', () => {
 		expect(ask('Hvor står bilen?', entries).summary).toContain('P-plads niveau 3');
 	});
 
-	test('today: yes, or when it last happened', () => {
-		expect(ask('Har jeg taget medicin i dag?', entries).summary).toMatch(/^Yes/);
-		expect(ask('Har jeg været hos tandlægen i dag?', entries).summary).toMatch(/^Not today\. Last time/);
+	test('today: what was noted, or when it was last noted', () => {
+		expect(ask('Har jeg taget medicin i dag?', entries).summary).toBe('You noted today: “Tog medicin”.');
+		expect(ask('Har jeg været hos tandlægen i dag?', entries).summary).toMatch(/^Nothing noted today\. Last time: Thu 3 Sept? at 10:00, 39 days ago/);
 	});
 
 	test('about a person: notes and plans together', () => {
@@ -114,5 +114,65 @@ describe('small words', () => {
 	test('do not need to match', () => {
 		const answer = answerQuestion(detectQuestion('Hvornår var jeg sidst hos frisøren?'), [entry('Frisør 14/10', { day: '2026-10-05' })], TODAY);
 		expect(answer.partial).toBe(false);
+	});
+});
+
+describe('never claims more than the traces say', () => {
+	const medicine = 'Har jeg taget min medicin?';
+
+	test('a short word does not match a longer one', () => {
+		const answer = ask(medicine, [entry('Middag med Anna i dag', { day: TODAY })]);
+		expect(answer.summary).toContain('Nothing in your traces matches');
+		expect(answer.entries).toEqual([]);
+		expect(ask('Hvor står bilen?', [entry('Billetterne ligger i skuffen')]).entries).toEqual([]);
+	});
+
+	test('an open reminder is a plan, not something done', () => {
+		const open = entry('Husk at tage medicin i dag', { day: TODAY, category: 'Reminder', destination: 'Reminder', status: 'Planned' });
+		expect(ask(medicine, [open]).summary).toBe('Nothing noted today. Not marked done: “Husk at tage medicin i dag”, planned for today.');
+		const done = { ...open, status: 'Completed' };
+		expect(ask(medicine, [done]).summary).toBe('Marked done: “Husk at tage medicin i dag”, planned for today.');
+	});
+
+	test('a negation is quoted, so it cannot be misread', () => {
+		const answer = ask(medicine, [entry('Jeg har ikke taget min medicin')]);
+		expect(answer.summary).toBe('You noted today at 09:00: “Jeg har ikke taget min medicin”.');
+	});
+
+	test('a calendar entry later today has not happened', () => {
+		const answer = ask('Har jeg været hos tandlægen?', [
+			entry('Tandlæge i dag kl. 15', { day: TODAY, destination: 'Calendar', scheduledTime: '15:00' })
+		]);
+		expect(answer.summary).toBe('Nothing noted today. Planned for today at 15:00: “Tandlæge i dag kl. 15”.');
+	});
+
+	test('last time skips reminders that were never done', () => {
+		const answer = ask('Hvornår ringede jeg sidst til tandlægen?', [
+			entry('Husk at ringe til tandlægen', { day: '2026-10-11', category: 'Reminder', destination: 'Reminder', status: 'Planned' }),
+			entry('Ringede til tandlægen', { day: '2026-10-02' })
+		]);
+		expect(answer.summary).toContain('10 days ago');
+		expect(answer.entries.map((item) => item.transcript)).toEqual(['Ringede til tandlægen']);
+		const never = ask('Hvornår ringede jeg sidst til tandlægen?', [
+			entry('Husk at ringe til tandlægen', { day: '2026-10-11', category: 'Reminder', destination: 'Reminder', status: 'Planned' })
+		]);
+		expect(never.summary).toMatch(/^Never noted\. Not marked done/);
+	});
+
+	test('where prefers what was noted over a plan', () => {
+		const answer = ask('Hvor er mine nøgler?', [
+			entry('Husk nøgler i morgen', { day: '2026-10-13', category: 'Reminder', destination: 'Reminder', status: 'Planned' }),
+			entry('Lagde nøglerne i skuffen', { day: '2026-10-11' })
+		]);
+		expect(answer.summary).toContain('Lagde nøglerne i skuffen');
+	});
+
+	test('a partial match says it is not certain', () => {
+		for (const question of ['Har jeg betalt forsikringen for bilen?', 'Hvornår betalte jeg sidst forsikring for bilen?', 'Hvor ligger forsikringen for bilen?']) {
+			const answer = ask(question, [entry('Vaskede bilen')]);
+			expect(answer.partial).toBe(true);
+			expect(answer.summary).toMatch(/^Nothing certain/);
+			expect(answer.entries).toHaveLength(1);
+		}
 	});
 });

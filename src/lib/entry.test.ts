@@ -1,6 +1,6 @@
 // @ts-nocheck -- This file runs in Bun's test runtime, outside the browser bundle.
 import { describe, expect, test } from 'bun:test';
-import { interpretEntry } from './entry';
+import { interpretEntry, reinterpretEntry } from './entry';
 
 function localDateAfter(days: number) {
 	const date = new Date();
@@ -438,5 +438,12 @@ describe('command words', () => {
 
 	test('"Om Anna:" still beats a command word', () => {
 		expect(interpretEntry('Note om Anna: elsker jazz', WEDNESDAY, { commands }).category).toBe('Person');
+	});
+});
+
+describe('reading an edited capture again', () => {
+	test('counts days from when it was captured, not from today', () => {
+		const entry = { transcript: 'Trænede 30 min i går', capturedAt: new Date(2026, 4, 12, 10).toISOString() };
+		expect(reinterpretEntry(entry).scheduledDate).toBe('2026-05-11');
 	});
 });

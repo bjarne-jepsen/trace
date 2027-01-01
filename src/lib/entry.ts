@@ -51,12 +51,16 @@ export type EntryDraft = {
 	locationCapturedAt?: string;
 	mapsSearchUrl?: string;
 	mapsPinUrl?: string;
+	/** Photos are stored apart from the entry, under these IDs. */
+	photoIds?: string[];
 };
 
 export type TimelineEntry = EntryDraft & {
 	id: string;
 	time: string;
 	capturedAt: string;
+	/** When the user last changed the entry. Restoring a backup keeps the newest version. */
+	updatedAt?: string;
 };
 
 const alternation = (values: string[]) => [...values].sort((left, right) => right.length - left.length).join('|');
@@ -850,6 +854,11 @@ export function interpretEntry(transcript: string, now = new Date(), options: In
 
 	const classification = classifyEntry(text);
 	return draftFor(text, classification, today, todayKey);
+}
+
+/** Reads an edited capture again. "I går" still means the day before it was captured, not the day before today. */
+export function reinterpretEntry(entry: TimelineEntry, options: InterpretOptions = {}) {
+	return interpretEntry(entry.transcript, new Date(entry.capturedAt), options);
 }
 
 function commandDraft(

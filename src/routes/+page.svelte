@@ -3,6 +3,7 @@
 	import {
 		ENTRY_CATEGORIES,
 		interpretEntry,
+		reinterpretEntry,
 		shoppingItemKey,
 		type EntryCategory,
 		type EntryDestination,
@@ -10,6 +11,10 @@
 		type TimelineEntry
 	} from '$lib/entry';
 	import { deleteLocalEntry, listLocalEntries, saveLocalEntries, saveLocalEntry } from '$lib/local-entries';
+	import { createBackup, planRestore, readBackup } from '$lib/backup';
+	import { getPhoto, listPhotoIds, savePhoto } from '$lib/photos';
+	import { createOverlayHistory } from '$lib/overlay-history';
+	import { speechRecognition, startSpeech, type SpeechEnd } from '$lib/speech';
 	import { dateKeyAfter, describeSchedule, localDateKey, parseDateKey, relativeDayLabel } from '$lib/dates';
 	import {
 		COMMAND_CATEGORIES,
@@ -38,32 +43,8 @@
 		question: string;
 		help: string;
 	};
-	type TraceBackup = {
-		app: 'Trace';
-		version: 1;
-		exportedAt: string;
-		entries: TimelineEntry[];
-		commands?: CommandWord[];
-	};
 	type PlaceLocationTarget = 'draft' | 'edit';
 	type PlaceLocationState = 'idle' | 'requesting' | 'attached' | 'error';
-	type RecognitionResult = { isFinal: boolean; 0: { transcript: string } };
-	type RecognitionLike = {
-		lang: string;
-		continuous: boolean;
-		interimResults: boolean;
-		start(): void;
-		stop(): void;
-		abort(): void;
-		onresult: ((event: { results: ArrayLike<RecognitionResult> }) => void) | null;
-		onerror: ((event: { error?: string }) => void) | null;
-		onend: (() => void) | null;
-	};
-	type RecognitionConstructor = new () => RecognitionLike;
-	type SpeechWindow = Window & {
-		SpeechRecognition?: RecognitionConstructor;
-		webkitSpeechRecognition?: RecognitionConstructor;
-	};
 
 	const bars = [12, 20, 31, 17, 39, 24, 45, 28, 36, 18, 29, 14];
 	const timelineCategories = TIMELINE_CATEGORIES;
@@ -134,6 +115,7 @@
 	let backupMessage = $state('');
 	let backupError = $state('');
 	let restoringBackup = $state(false);
+	let exportingBackup = $state(false);
 	let lastBackupAt = $state('');
 	let placeLocationState = $state<PlaceLocationState>('idle');
 	let placeLocationMessage = $state('');
@@ -144,15 +126,7 @@
 	let timelineFilter = $state<TimelineFilter>('All');
 	let showAllAhead = $state(false);
 
-	let recognition: RecognitionLike | null = null;
-	let stream: MediaStream | null = null;
-	let recorder: MediaRecorder | null = null;
-	let transcript = '';
-	let recognitionPrefix = '';
-	let finishing = false;
-	let stopping = false;
-	let stopTimeout: number | undefined;
-	let restartTimeout: number | undefined;
+	let speech: ReturnType<typeof startSpeech> | null = null;
 	let noticeTimeout: number | undefined;
 
 	const day = $derived(
@@ -265,7 +239,7 @@
 		}
 		return groups.filter((group) => group.entries.length > 0);
 	});
-	const overlayOpen = $derived(Boolean(captureOpen || draft || editingEntry || showDataTools));
+	const openSheets = $derived([captureOpen, draft, editingEntry, showDataTools].filter(Boolean).length);
 	const draftWhen = $derived.by(() => {
 		if (!draft) return '';
 		if (draft.scheduledDates && draft.scheduledDates.length > 1) {
@@ -386,34 +360,23 @@
 		const clockTimer = window.setInterval(refreshToday, 60_000);
 		return () => {
 			window.clearInterval(clockTimer);
-			if (stopTimeout !== undefined) window.clearTimeout(stopTimeout);
-			if (restartTimeout !== undefined) window.clearTimeout(restartTimeout);
 			if (noticeTimeout !== undefined) window.clearTimeout(noticeTimeout);
-			recognition?.abort();
-			stream?.getTracks().forEach((track) => track.stop());
+			speech?.cancel();
 		};
 	});
 
-	// Android's back gesture should close the open sheet, not leave the app.
-	let overlayHistoryEntry = false;
-	$effect(() => {
-		if (overlayOpen && !overlayHistoryEntry) {
-			window.history.pushState({ traceOverlay: true }, '');
-			overlayHistoryEntry = true;
-		} else if (!overlayOpen && overlayHistoryEntry) {
-			overlayHistoryEntry = false;
-			if (window.history.state?.traceOverlay) window.history.back();
-		}
-	});
+	const overlayHistory = createOverlayHistory(
+		{ pushState: (state, unused) => window.history.pushState(state, unused), go: (steps) => window.history.go(steps) },
+		closeTopOverlay
+	);
+	$effect(() => overlayHistory.sync(openSheets));
 
 	function handlePopState(event: PopStateEvent) {
-		if (!overlayHistoryEntry || event.state?.traceOverlay) return;
-		overlayHistoryEntry = false;
-		closeTopOverlay();
+		overlayHistory.popped(event.state);
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape' && overlayOpen) closeTopOverlay();
+		if (event.key === 'Escape' && openSheets) closeTopOverlay();
 	}
 
 	function closeTopOverlay() {
@@ -436,12 +399,6 @@
 			noticeAction = null;
 			if (action === 'undo') recentlyDeleted = [];
 		}, duration);
-	}
-
-	function stopHardware() {
-		if (recorder?.state === 'recording') recorder.stop();
-		stream?.getTracks().forEach((track) => track.stop());
-		stream = null;
 	}
 
 	function processTranscript(value: string) {
@@ -469,54 +426,11 @@
 		liveTranscript = '';
 	}
 
-	function completeCapture(value?: string) {
-		if (finishing) return;
-		finishing = true;
-		stopping = false;
-		if (stopTimeout !== undefined) {
-			window.clearTimeout(stopTimeout);
-			stopTimeout = undefined;
-		}
-		if (restartTimeout !== undefined) {
-			window.clearTimeout(restartTimeout);
-			restartTimeout = undefined;
-		}
-		recognition?.stop();
-		stopHardware();
-		processTranscript(value || transcript);
-		recognition = null;
-		window.setTimeout(() => (finishing = false), 800);
-	}
-
-	function requestStop() {
-		if (stopping || finishing) return;
-		stopping = true;
-		captureState = 'processing';
-		stopHardware();
-		if (!recognition) {
-			completeCapture();
-			return;
-		}
-		recognition.stop();
-		// Mobile Chrome may deliver its final recognition result after stop() resolves.
-		stopTimeout = window.setTimeout(() => completeCapture(transcript), 1800);
-	}
-
-	async function startCapture() {
+	function startCapture() {
 		captureMessage = '';
 		showManual = false;
 		liveTranscript = '';
-		transcript = '';
-		recognitionPrefix = '';
-		finishing = false;
-		stopping = false;
-		if (stopTimeout !== undefined) window.clearTimeout(stopTimeout);
-		if (restartTimeout !== undefined) window.clearTimeout(restartTimeout);
-		stopTimeout = undefined;
-		restartTimeout = undefined;
-		recognition = null;
-		const speechWindow = window as SpeechWindow;
-		const Recognition = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
+		const Recognition = speechRecognition();
 		if (!Recognition) {
 			// Without speech recognition there is nothing to turn audio into text, so do not pretend to record.
 			setCaptureMethod('type');
@@ -524,66 +438,44 @@
 			return;
 		}
 		captureState = 'requesting';
-		try {
-			stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-			haptic(8);
-			if (typeof MediaRecorder !== 'undefined') {
-				recorder = new MediaRecorder(stream);
-				recorder.start();
-			}
-			recognition = new Recognition();
-			recognition.lang = captureLanguage;
-			recognition.continuous = true;
-			recognition.interimResults = true;
-			recognition.onresult = (event) => {
-				let combined = '';
-				for (let index = 0; index < event.results.length; index += 1) {
-					combined += event.results[index][0].transcript;
-				}
-				transcript = [recognitionPrefix, combined.trim()].filter(Boolean).join(' ');
-				liveTranscript = transcript;
-				captureMessage = '';
-			};
-			recognition.onerror = (event) => {
-				if (finishing || stopping || event.error === 'aborted') return;
-				if (event.error === 'no-speech' || event.error === 'network') {
-					captureMessage = 'Still listening… tap the microphone when you are done.';
-					return;
-				}
-				captureMessage = 'Live transcription stopped unexpectedly. Try again, or use keyboard dictation below.';
-				completeCapture();
-			};
-			recognition.onend = () => {
-				if (finishing) return;
-				if (stopping) {
-					if (transcript) completeCapture(transcript);
-					return;
-				}
-				if (captureState !== 'listening') return;
-				recognitionPrefix = transcript.trim();
-				restartTimeout = window.setTimeout(() => {
-					if (!recognition || captureState !== 'listening' || stopping || finishing) return;
-					try {
-						recognition.start();
-					} catch {
-						captureMessage = 'Speech recognition paused. Tap the microphone to finish this entry.';
-					}
-				}, 180);
-			};
-			recognition.start();
-			captureState = 'listening';
-		} catch {
-			captureState = 'idle';
+		speech = startSpeech({
+			Recognition,
+			language: captureLanguage,
+			openMicrophone: async () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }),
+			onListening: () => {
+				captureState = 'listening';
+				haptic(8);
+			},
+			onText: (text) => (liveTranscript = text),
+			onEnd: finishSpeech
+		});
+	}
+
+	function finishSpeech({ text, reason }: SpeechEnd) {
+		speech = null;
+		if (reason === 'done') return processTranscript(text);
+		captureState = 'idle';
+		liveTranscript = '';
+		if (reason === 'blocked') {
 			captureMessage = 'Microphone access is needed. Allow it and try again, or use keyboard dictation below.';
-			showManual = false;
+			return;
 		}
+		// Hand over to typing with whatever was heard, so nothing has to be said twice.
+		showManual = true;
+		if (text) manualText = text;
+		captureMessage =
+			reason === 'offline'
+				? 'Speech needs a connection. Type instead, or try again when you are online.'
+				: 'Speech recognition stopped unexpectedly. Type instead, or try again.';
+		window.requestAnimationFrame(() => manualInput?.focus());
 	}
 
 	function handleMic() {
-		if (captureState === 'idle') void startCapture();
+		if (captureState === 'idle') startCapture();
 		else if (captureState === 'listening') {
 			haptic([8, 35, 8]);
-			requestStop();
+			captureState = 'processing';
+			speech?.stop();
 		}
 	}
 
@@ -594,18 +486,14 @@
 	}
 
 	function closeCapture() {
-		if (captureState === 'processing') return;
-		finishing = true;
-		recognition?.abort();
-		recognition = null;
-		stopHardware();
+		speech?.cancel();
+		speech = null;
 		captureState = 'idle';
 		liveTranscript = '';
 		captureOpen = false;
 		captureMessage = '';
 		answer = null;
 		askedText = '';
-		window.setTimeout(() => (finishing = false), 200);
 	}
 
 	/** Questions go to Ask Trace instead of becoming a new trace. */
@@ -788,7 +676,7 @@
 			}
 			toSave.push(
 				match
-					? { ...match, status: 'Planned', capturedAt, time }
+					? { ...match, status: 'Planned', capturedAt, time, updatedAt: capturedAt }
 					: {
 							id: crypto.randomUUID(),
 							category: 'Shopping',
@@ -830,7 +718,11 @@
 	}
 
 	async function toggleShoppingItem(entry: TimelineEntry) {
-		const updated: TimelineEntry = { ...entry, status: entry.status === 'Completed' ? 'Planned' : 'Completed' };
+		const updated: TimelineEntry = {
+			...entry,
+			status: entry.status === 'Completed' ? 'Planned' : 'Completed',
+			updatedAt: new Date().toISOString()
+		};
 		try {
 			await saveLocalEntry(updated);
 			timeline = timeline.map((item) => (item.id === updated.id ? updated : item));
@@ -1048,46 +940,35 @@
 		editInterpretationMessage = '';
 	}
 
-	function isBackupEntry(value: unknown): value is TimelineEntry {
-		if (!value || typeof value !== 'object') return false;
-		const entry = value as Record<string, unknown>;
-		return (
-			typeof entry.id === 'string' &&
-			typeof entry.category === 'string' &&
-			entryCategories.includes(entry.category as EntryCategory) &&
-			typeof entry.title === 'string' &&
-			typeof entry.detail === 'string' &&
-			typeof entry.when === 'string' &&
-			typeof entry.transcript === 'string' &&
-			typeof entry.time === 'string' &&
-			typeof entry.capturedAt === 'string' &&
-			!Number.isNaN(Date.parse(entry.capturedAt))
-		);
-	}
+	const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-	function exportBackup() {
+	async function exportBackup() {
+		if (exportingBackup) return;
 		backupError = '';
-		const exportedAt = new Date().toISOString();
-		const backup: TraceBackup = {
-			app: 'Trace',
-			version: 1,
-			exportedAt,
-			entries: timeline,
-			commands
-		};
-		const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-		const url = URL.createObjectURL(blob);
-		const link = document.createElement('a');
-		link.href = url;
-		link.download = `trace-backup-${exportedAt.slice(0, 10)}.json`;
-		link.style.display = 'none';
-		document.body.append(link);
-		link.click();
-		link.remove();
-		window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-		lastBackupAt = exportedAt;
-		window.localStorage.setItem('trace-last-backup-at', exportedAt);
-		backupMessage = `${timeline.length} ${timeline.length === 1 ? 'entry' : 'entries'} exported.`;
+		backupMessage = '';
+		exportingBackup = true;
+		try {
+			const exportedAt = new Date().toISOString();
+			// Read from storage, not from the screen: if the entries could not be opened, an empty backup must not look fine.
+			const entries = await listLocalEntries();
+			const { file, missingPhotos } = await createBackup({ entries, commands, exportedAt, readPhoto: getPhoto });
+			const url = URL.createObjectURL(file);
+			const link = document.createElement('a');
+			link.href = url;
+			link.download = `trace-backup-${localDateKey(new Date())}.zip`;
+			link.style.display = 'none';
+			document.body.append(link);
+			link.click();
+			link.remove();
+			window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+			lastBackupAt = exportedAt;
+			window.localStorage.setItem('trace-last-backup-at', exportedAt);
+			backupMessage = `${plural(entries.length, 'entry', 'entries')} exported.${missingPhotos ? ` ${plural(missingPhotos, 'photo was', 'photos were')} missing on this device.` : ''}`;
+		} catch {
+			backupError = 'The backup could not be made, and nothing was exported. Please try again.';
+		} finally {
+			exportingBackup = false;
+		}
 	}
 
 	async function restoreBackup(event: Event) {
@@ -1096,31 +977,36 @@
 		if (!file) return;
 		backupError = '';
 		backupMessage = '';
-		if (file.size > 5 * 1024 * 1024) {
-			backupError = 'That backup is too large for Trace to restore safely.';
-			input.value = '';
-			return;
-		}
 		restoringBackup = true;
 		try {
-			const parsed = JSON.parse(await file.text()) as unknown;
-			const candidate = Array.isArray(parsed)
-				? parsed
-				: parsed && typeof parsed === 'object' && Array.isArray((parsed as { entries?: unknown }).entries)
-					? (parsed as { entries: unknown[] }).entries
-					: null;
-			if (!candidate || candidate.length > 10000 || !candidate.every(isBackupEntry)) {
-				throw new Error('Invalid Trace backup');
+			const backup = await readBackup(file).catch(() => null);
+			if (!backup) {
+				backupError = 'Trace could not read that file. Choose a backup that was exported from Trace.';
+				return;
 			}
-			await saveLocalEntries(candidate);
-			timeline = await listLocalEntries();
+			const plan = planRestore(await listLocalEntries(), backup.entries);
+			// Photos first, so no entry ever points to a photo that was not saved.
+			const known = new Set(await listPhotoIds());
+			let damagedPhotos = 0;
+			for (const photo of backup.photos) {
+				if (known.has(photo.id)) continue;
+				const data = await photo.read().catch(() => null);
+				if (data) await savePhoto(photo.id, data);
+				else damagedPhotos += 1;
+			}
+			if (plan.save.length) await saveLocalEntries(plan.save);
+			await loadStoredEntries();
 			// Command words from the backup are added; words already here keep their current category.
-			const restoredCommands = Array.isArray(parsed) ? null : normalizeCommands((parsed as { commands?: unknown }).commands);
-			const addedCommands = (restoredCommands ?? []).filter((command) => !commandProblem(command.word, commands));
+			const addedCommands = backup.commands.filter((command) => !commandProblem(command.word, commands));
 			if (addedCommands.length) saveCommands([...commands, ...addedCommands]);
-			backupMessage = `${candidate.length} ${candidate.length === 1 ? 'entry' : 'entries'} merged into this device${addedCommands.length ? `, plus ${addedCommands.length} command ${addedCommands.length === 1 ? 'word' : 'words'}` : ''}.`;
+			backupMessage = [
+				`${plan.added} added, ${plan.updated} updated, ${plan.kept} already up to date.`,
+				addedCommands.length ? `${plural(addedCommands.length, 'command word', 'command words')} added.` : '',
+				backup.skipped ? `${plural(backup.skipped, 'damaged entry was', 'damaged entries were')} skipped.` : '',
+				damagedPhotos ? `${plural(damagedPhotos, 'damaged photo was', 'damaged photos were')} skipped.` : ''
+			].filter(Boolean).join(' ');
 		} catch {
-			backupError = 'Trace could not read that backup. Choose an unmodified Trace JSON backup.';
+			backupError = 'The backup could not be saved on this device. It may be out of space. Nothing already here was deleted.';
 		} finally {
 			restoringBackup = false;
 			input.value = '';
@@ -1330,7 +1216,11 @@
 	function reinterpretEditedCapture() {
 		if (!editingEntry?.transcript.trim()) return;
 		const current = editingEntry;
-		const interpreted = interpretEntry(current.transcript.trim(), new Date(), { knownPeople, commands });
+		const interpreted = reinterpretEntry(current, { knownPeople, commands });
+		if (interpreted.destination === 'List') {
+			editInterpretationMessage = 'This reads as shopping items. Use Capture to add them to the list. Nothing was changed here.';
+			return;
+		}
 		const occurrenceDate = interpreted.scheduledDates?.[current.occurrenceIndex || 0] || interpreted.scheduledDate;
 		const { scheduledDates: _scheduledDates, ...singleOccurrence } = interpreted;
 		editingEntry = {
@@ -1385,7 +1275,8 @@
 			classificationReason: categoryChanged ? 'Category changed after capture' : editingEntry.classificationReason,
 			calendar: editingEntry.destination === 'Calendar',
 			reminder: editingEntry.destination === 'Reminder',
-			eventTime: scheduledTime
+			eventTime: scheduledTime,
+			updatedAt: new Date().toISOString()
 		};
 		if (updated.category === 'Place') {
 			updated.placeAddress = updated.placeAddress?.trim() || undefined;
@@ -1424,7 +1315,8 @@
 		if (entry.destination !== 'Reminder') return;
 		const updated: TimelineEntry = {
 			...entry,
-			status: 'Completed'
+			status: 'Completed',
+			updatedAt: new Date().toISOString()
 		};
 		try {
 			await saveLocalEntry(updated);
@@ -1457,6 +1349,10 @@
 
 {#snippet placeLinks(entry: TimelineEntry, extraClass = '')}
 	{#if entry.category === 'Place'}<div class={`place-map-actions ${extraClass}`}><a href={entry.mapsSearchUrl || mapsSearchUrl(entry)} target="_blank" rel="noreferrer"><span>↗</span>Find in Maps</a>{#if entry.latitude !== undefined && entry.longitude !== undefined}<a href={entry.mapsPinUrl || mapsPinUrl(entry)} target="_blank" rel="noreferrer"><span>⌖</span>Captured pin</a>{/if}</div>{/if}
+{/snippet}
+
+{#snippet knownAbout(entry: TimelineEntry, notes: TimelineEntry[])}
+	{#if notes.length}<div class="person-notes"><b>What you know</b><ul>{#each notes.slice(0, 3) as note (note.id)}<li>{#if (entry.people?.length || 0) > 1 && !startsWithName(note)}<span>{note.person}</span>{/if}{note.title}</li>{/each}</ul></div>{/if}
 {/snippet}
 
 {#snippet traceCard(entry: TimelineEntry)}
@@ -1508,29 +1404,28 @@
 		</header>
 
 		<nav class="trace-tabs" aria-label="Trace sections">
-			<button class:active={activeTab === 'today'} aria-current={activeTab === 'today' ? 'page' : undefined} type="button" onclick={showToday}>Today</button>
-			<button class:active={activeTab === 'upcoming'} aria-current={activeTab === 'upcoming' ? 'page' : undefined} type="button" onclick={showUpcoming}>Plans{#if actionableEntries.length}<span aria-label={`${actionableEntries.length} open`}>{actionableEntries.length}</span>{/if}</button>
-			<button class:active={activeTab === 'timeline'} aria-current={activeTab === 'timeline' ? 'page' : undefined} type="button" onclick={showTimeline}>Archive</button>
+			<button class={{ active: activeTab === 'today' }} aria-current={activeTab === 'today' ? 'page' : undefined} type="button" onclick={showToday}>Today</button>
+			<button class={{ active: activeTab === 'upcoming' }} aria-current={activeTab === 'upcoming' ? 'page' : undefined} type="button" onclick={showUpcoming}>Plans{#if actionableEntries.length}<span aria-label={`${actionableEntries.length} open`}>{actionableEntries.length}</span>{/if}</button>
+			<button class={{ active: activeTab === 'timeline' }} aria-current={activeTab === 'timeline' ? 'page' : undefined} type="button" onclick={showTimeline}>Archive</button>
 		</nav>
 
 		{#if captureOpen && !draft}
 		<div class="capture-sheet-backdrop" role="presentation">
 			<section class="capture-sheet" aria-label="Quick capture">
-				<header><span>Quick capture</span><button type="button" onclick={closeCapture} disabled={captureState === 'processing'}>Close</button></header>
+				<header><span>Quick capture</span><button type="button" onclick={closeCapture}>Close</button></header>
 		<div class="capture-methods" aria-label="Choose a capture method">
-			<button type="button" class:active={!showManual} onclick={() => setCaptureMethod('voice')} disabled={captureState !== 'idle'} aria-pressed={!showManual}><span class="voice-method-icon" aria-hidden="true"><i></i></span>Speak</button>
-			<button type="button" class:active={showManual} onclick={() => setCaptureMethod('type')} disabled={captureState !== 'idle'} aria-pressed={showManual}><span aria-hidden="true">⌨</span>Type or dictate</button>
+			<button type="button" class={{ active: !showManual }} onclick={() => setCaptureMethod('voice')} disabled={captureState !== 'idle'} aria-pressed={!showManual}><span class="voice-method-icon" aria-hidden="true"><i></i></span>Speak</button>
+			<button type="button" class={{ active: showManual }} onclick={() => setCaptureMethod('type')} disabled={captureState !== 'idle'} aria-pressed={showManual}><span aria-hidden="true">⌨</span>Type or dictate</button>
 		</div>
 		<div class="capture-language" aria-label="Voice recognition language">
 			<span>Voice language</span>
-			<div><button type="button" class:active={captureLanguage === 'da-DK'} onclick={() => setCaptureLanguage('da-DK')} disabled={captureState !== 'idle'} aria-pressed={captureLanguage === 'da-DK'}>Dansk</button><button type="button" class:active={captureLanguage === 'en-US'} onclick={() => setCaptureLanguage('en-US')} disabled={captureState !== 'idle'} aria-pressed={captureLanguage === 'en-US'}>English</button></div>
+			<div><button type="button" class={{ active: captureLanguage === 'da-DK' }} onclick={() => setCaptureLanguage('da-DK')} disabled={captureState !== 'idle'} aria-pressed={captureLanguage === 'da-DK'}>Dansk</button><button type="button" class={{ active: captureLanguage === 'en-US' }} onclick={() => setCaptureLanguage('en-US')} disabled={captureState !== 'idle'} aria-pressed={captureLanguage === 'en-US'}>English</button></div>
 		</div>
 
 		{#if answer}
 			<section class="answer-card" aria-live="polite" aria-label="Answer from your traces">
 				<p class="answer-question">“{askedText}”</p>
 				<h3>{answer.summary}</h3>
-				{#if answer.partial}<p class="answer-note">No trace matched every word. These are the closest.</p>{/if}
 				{#if answer.entries.length}
 					<ul>
 						{#each answer.entries as entry (entry.id)}
@@ -1542,7 +1437,7 @@
 				<div class="answer-actions"><button type="button" onclick={clearAnswer}>Ask or capture again</button><button type="button" onclick={saveQuestionAsTrace}>Save as a trace instead</button></div>
 			</section>
 		{:else}
-		<section class:listening={captureState === 'listening'} class:typing={showManual} class="capture-card" aria-live="polite">
+		<section class={['capture-card', { listening: captureState === 'listening', typing: showManual }]} aria-live="polite">
 			<div class="ambient ambient-one"></div><div class="ambient ambient-two"></div>
 			{#if showManual}
 				<form class="typed-capture" onsubmit={submitManual}>
@@ -1562,7 +1457,7 @@
 							{#if captureState === 'processing'}<span class="spinner"></span>{:else}<span class="mic-glyph"><i></i><b></b><em></em></span>{/if}
 						</button>
 					</div>
-					<div class:active={captureState === 'listening'} class="waveform" aria-hidden="true">{#each bars as height}<i style:height={`${height}px`}></i>{/each}</div>
+					<div class={['waveform', { active: captureState === 'listening' }]} aria-hidden="true">{#each bars as height}<i style:height={`${height}px`}></i>{/each}</div>
 				</div>
 			{/if}
 		</section>
@@ -1621,7 +1516,7 @@
 				<div class="section-heading"><div><p class="eyebrow">Archive</p><h2>Your full timeline</h2></div><span class="entry-count">{filteredTimeline.length}</span></div>
 				<div class="timeline-tools">
 					<label class="timeline-search"><span aria-hidden="true">⌕</span><input type="search" bind:value={timelineQuery} placeholder="Search people, places, notes…" aria-label="Search your timeline" />{#if timelineQuery}<button type="button" onclick={() => (timelineQuery = '')} aria-label="Clear timeline search">×</button>{/if}</label>
-					<div class="timeline-filters" role="group" aria-label="Filter timeline by category"><button class:active={timelineFilter === 'All'} aria-pressed={timelineFilter === 'All'} type="button" onclick={() => (timelineFilter = 'All')}>All</button>{#each availableTimelineCategories as category}<button class:active={timelineFilter === category} aria-pressed={timelineFilter === category} type="button" onclick={() => (timelineFilter = category)}><i class={`category-dot ${category.toLowerCase()}`}></i>{category}</button>{/each}</div>
+					<div class="timeline-filters" role="group" aria-label="Filter timeline by category"><button class={{ active: timelineFilter === 'All' }} aria-pressed={timelineFilter === 'All'} type="button" onclick={() => (timelineFilter = 'All')}>All</button>{#each availableTimelineCategories as category}<button class={{ active: timelineFilter === category }} aria-pressed={timelineFilter === category} type="button" onclick={() => (timelineFilter = category)}><i class={`category-dot ${category.toLowerCase()}`}></i>{category}</button>{/each}</div>
 				</div>
 				<div class="timeline-groups">
 					{#if loadingEntries}<div class="timeline-empty"><span class="spinner dark"></span><p>Opening your timeline…</p></div>{:else if timeline.length === 0}<div class="timeline-empty"><span>＋</span><strong>Your timeline is ready</strong><p>Your first confirmed capture will appear here.</p></div>{:else if filteredTimeline.length === 0}<div class="timeline-empty"><span>⌕</span><strong>No matching traces</strong><p>Try another word or choose a different category.</p><button type="button" onclick={() => { timelineQuery = ''; timelineFilter = 'All'; }}>Clear filters</button></div>{:else}{#each timelineGroups as group (group.key)}<section class="timeline-day-group"><header><h3>{group.label}</h3><span>{group.entries.length}</span></header><div class="timeline-list">{#each group.entries as entry (entry.id)}{@render traceCard(entry)}{/each}</div></section>{/each}{/if}
@@ -1662,11 +1557,10 @@
 				{:else}
 					<div class="upcoming-groups">
 						{#each upcomingGroups as group (group.key)}
-							<section class:overdue={group.key === 'overdue'} class="upcoming-group">
+							<section class={['upcoming-group', { overdue: group.key === 'overdue' }]}>
 								<div class="upcoming-group-heading"><h2>{group.label}</h2><span>{group.entries.length}</span></div>
 								<div class="upcoming-list">
 									{#each group.entries as entry (entry.id)}
-										{@const notes = notesAbout(entry.people)}
 										<article class={`upcoming-item ${entry.destination.toLowerCase()}`}>
 											<div class="upcoming-item-top"><span class="upcoming-symbol" aria-hidden="true">{entry.destination === 'Calendar' ? '▦' : '!'}</span><div><div class="upcoming-meta"><span>{entry.destination}</span>{#if entry.category !== entry.destination}<i>·</i><span>{entry.category}</span>{/if}</div><h3>{entry.title}</h3></div></div>
 											<p class="upcoming-detail">“{entry.transcript}”</p>
@@ -1675,7 +1569,7 @@
 												{#if entry.destination === 'Calendar' && entry.durationMinutes}<span><i>↔</i>{entry.durationMinutes} minutes</span>{/if}
 												{#if entry.people?.length}<span><i>☺</i>{entry.people.join(' & ')}</span>{/if}
 											</div>
-											{#if notes.length}<div class="person-notes"><b>What you know</b><ul>{#each notes.slice(0, 3) as note (note.id)}<li>{#if (entry.people?.length || 0) > 1 && !startsWithName(note)}<span>{note.person}</span>{/if}{note.title}</li>{/each}</ul></div>{/if}
+											{@render knownAbout(entry, notesAbout(entry.people))}
 											<div class="upcoming-actions">
 												<button type="button" onclick={() => beginEntryEdit(entry)}>{entry.scheduledDate ? 'Reschedule or edit' : 'Add a date'}</button>
 												{#if entry.destination === 'Reminder'}<button class="complete" type="button" onclick={() => completeReminder(entry)}>Mark done</button>{/if}
@@ -1699,12 +1593,14 @@
 					<div class="sheet-handle"></div>
 					<div class="sheet-heading"><div><span class="data-tools-symbol">↧</span><div><p>Stored on this device</p><h2 id="data-tools-title">Settings and data</h2></div></div><button type="button" onclick={() => (showDataTools = false)} aria-label="Close data tools">×</button></div>
 					<div class="data-summary"><article><span>Entries</span><strong>{timeline.length}</strong></article><article><span>Storage</span><strong>This device</strong>{#if storagePersisted !== null}<small>{storagePersisted ? 'Protected from automatic clean-up' : 'Chrome may clear it if space runs low'}</small>{/if}</article></div>
-					<div class="backup-status"><span class:ready={Boolean(lastBackupAt)}>{lastBackupAt ? '✓' : '!'}</span><div><b>{formatLastBackup()}</b><small>A backup protects your timeline if Chrome’s site data is cleared.</small></div></div>
+					<div class="backup-status"><span class={{ ready: Boolean(lastBackupAt) }}>{lastBackupAt ? '✓' : '!'}</span><div><b>{formatLastBackup()}</b><small>A backup protects your timeline if Chrome’s site data is cleared.</small></div></div>
 					<div class="data-actions">
-						<button type="button" onclick={exportBackup}><span>↓</span><div><b>Export backup</b><small>Download every entry as a Trace JSON file</small></div></button>
-						<label class:disabled={restoringBackup}><span>↑</span><div><b>{restoringBackup ? 'Restoring…' : 'Restore backup'}</b><small>Merge a previous Trace backup into this device</small></div><input type="file" accept="application/json,.json" disabled={restoringBackup} onchange={restoreBackup} /></label>
+						<button type="button" onclick={exportBackup} disabled={exportingBackup}><span>↓</span><div><b>{exportingBackup ? 'Exporting…' : 'Export backup'}</b><small>One file with every entry, position and photo. It is not encrypted.</small></div></button>
+						<label class={{ disabled: restoringBackup }}><span>↑</span><div><b>{restoringBackup ? 'Restoring…' : 'Restore backup'}</b><small>Merge a previous Trace backup into this device</small></div><input type="file" accept="application/zip,.zip,application/json,.json" disabled={restoringBackup} onchange={restoreBackup} /></label>
 					</div>
-					<p class="merge-note"><span>i</span>Restore never deletes current entries. Matching IDs are updated and everything else is merged.</p>
+					{#if backupMessage}<p class="data-message success" role="status"><span>✓</span>{backupMessage}</p>{/if}
+					{#if backupError}<p class="data-message error" role="alert"><span>!</span>{backupError}</p>{/if}
+					<p class="merge-note"><span>i</span>Restore never deletes anything. If an entry is in both places, the newest version is kept.</p>
 					<section class="command-settings" aria-labelledby="command-settings-title">
 						<h3 id="command-settings-title">Command words</h3>
 						<p>Start a capture with one of these words and Trace uses its category without guessing. “Tinnitus 6” saves a score of 6, “Løb 35” saves 35 minutes.</p>
@@ -1723,8 +1619,6 @@
 						{#if commandError}<p class="data-message error" role="alert"><span>!</span>{commandError}</p>{/if}
 						<button class="command-reset" type="button" onclick={restoreDefaultCommands}>Restore the default words</button>
 					</section>
-					{#if backupMessage}<p class="data-message success" role="status"><span>✓</span>{backupMessage}</p>{/if}
-					{#if backupError}<p class="data-message error" role="alert"><span>!</span>{backupError}</p>{/if}
 					<button class="data-done" type="button" onclick={() => (showDataTools = false)}>Done</button>
 				</div>
 			</div>
@@ -1770,10 +1664,10 @@
 						</div>
 						{#if editingEntry.destination === 'Timeline'}<p class="field-hint">Leave the date empty to keep the day it was captured.</p>{/if}
 						{#if editingEntry.category === 'Place'}
-							<section class:attached={editingEntry.latitude !== undefined && editingEntry.longitude !== undefined} class="edit-place-location">
+							<section class={['edit-place-location', { attached: editingEntry.latitude !== undefined && editingEntry.longitude !== undefined }]}>
 								<div><span>⌖</span><div><b>{editingEntry.latitude !== undefined && editingEntry.longitude !== undefined ? 'Location attached' : 'No precise location attached'}</b><small>{editingEntry.latitude !== undefined && editingEntry.longitude !== undefined ? `${editingEntry.latitude}, ${editingEntry.longitude}${editingEntry.locationAccuracy ? ` · about ${editingEntry.locationAccuracy} m` : ''}` : 'Attach where you are now, or rely on the name and address.'}</small></div></div>
 								<div class="edit-place-actions"><button type="button" disabled={placeLocationState === 'requesting'} onclick={() => attachCurrentLocation('edit')}>{placeLocationState === 'requesting' ? 'Locating…' : editingEntry.latitude !== undefined ? 'Update location' : 'Attach current location'}</button>{#if editingEntry.latitude !== undefined}<button class="remove" type="button" onclick={() => removePlaceLocation('edit')}>Remove</button>{/if}</div>
-								{#if placeLocationMessage}<p class:error={placeLocationState === 'error'}>{placeLocationMessage}</p>{/if}
+								{#if placeLocationMessage}<p class={{ error: placeLocationState === 'error' }}>{placeLocationMessage}</p>{/if}
 							</section>
 						{/if}
 						{#if editingEntry.destination !== 'Timeline'}<p class="edit-route-note"><span>○</span>Listed under Plans. Trace does not send alerts.</p>{/if}
@@ -1811,7 +1705,7 @@
 									{#if draft.category !== 'Social' && draft.category !== 'Wellbeing' && draft.category !== 'Person' && !fillerDetails.has(draft.detail)}<div><span>Detail</span><b>{draft.detail}</b></div>{/if}
 								</div>
 								{#if draft.category === 'Wellbeing'}
-									<div class="score-picker" role="group" aria-label="Score from 0 to 10, optional"><p><b>Score</b><small>{draft.wellbeingScore === undefined ? 'Optional · tap to add' : 'Tap again to clear'}</small></p><div>{#each wellbeingScores as score}<button type="button" class:selected={draft.wellbeingScore === score} aria-pressed={draft.wellbeingScore === score} onclick={() => setDraftScore(score)}>{score}</button>{/each}</div></div>
+									<div class="score-picker" role="group" aria-label="Score from 0 to 10, optional"><p><b>Score</b><small>{draft.wellbeingScore === undefined ? 'Optional · tap to add' : 'Tap again to clear'}</small></p><div>{#each wellbeingScores as score}<button type="button" class={{ selected: draft.wellbeingScore === score }} aria-pressed={draft.wellbeingScore === score} onclick={() => setDraftScore(score)}>{score}</button>{/each}</div></div>
 								{/if}
 							</div>
 						{/if}
@@ -1846,14 +1740,14 @@
 					{#if draft.destination !== 'List'}<button class="confirmation-detail-toggle" type="button" aria-expanded={showDraftDetails} onclick={() => (showDraftDetails = !showDraftDetails)}><span>{showDraftDetails ? '−' : '+'}</span><div><b>{showDraftDetails ? 'Hide details' : draft.category === 'Place' ? 'Add location, date or destination' : 'Change date, time or destination'}</b><small>{draft.destination} · {draftWhen}</small></div><i aria-hidden="true">{showDraftDetails ? '⌃' : '⌄'}</i></button>{/if}
 
 					{#if showDraftDetails && draft.category === 'Place'}
-						<section class:attached={draft.latitude !== undefined && draft.longitude !== undefined} class="place-handoff-card">
+						<section class={['place-handoff-card', { attached: draft.latitude !== undefined && draft.longitude !== undefined }]}>
 							<div class="place-handoff-heading"><span>⌖</span><div><p>Maps handoff</p><h3>Remember where you found it</h3><small>Location is attached only when you choose it.</small></div></div>
 							<label>Address or area <small>optional</small><input bind:value={draft.placeAddress} placeholder="e.g. Vesterbro, Copenhagen" /></label>
 							<div class="place-location-status">
 								<div><b>{draft.latitude !== undefined && draft.longitude !== undefined ? 'Current position attached' : 'No precise position yet'}</b><small>{draft.latitude !== undefined && draft.longitude !== undefined ? `${draft.latitude}, ${draft.longitude}${draft.locationAccuracy ? ` · about ${draft.locationAccuracy} m accuracy` : ''}` : 'Trace can save your phone’s current coordinates with this place.'}</small></div>
 								<button type="button" disabled={placeLocationState === 'requesting'} onclick={() => attachCurrentLocation('draft')}>{placeLocationState === 'requesting' ? 'Locating…' : draft.latitude !== undefined ? 'Update' : 'Attach location'}</button>
 							</div>
-							{#if placeLocationMessage}<p class:error={placeLocationState === 'error'} class="place-location-message"><span>{placeLocationState === 'error' ? '!' : '✓'}</span>{placeLocationMessage}{#if draft.latitude !== undefined}<button type="button" onclick={() => removePlaceLocation('draft')}>Remove</button>{/if}</p>{/if}
+							{#if placeLocationMessage}<p class={['place-location-message', { error: placeLocationState === 'error' }]}><span>{placeLocationState === 'error' ? '!' : '✓'}</span>{placeLocationMessage}{#if draft.latitude !== undefined}<button type="button" onclick={() => removePlaceLocation('draft')}>Remove</button>{/if}</p>{/if}
 							<div class="maps-preview-actions"><a href={mapsSearchUrl(draft)} target="_blank" rel="noreferrer"><span>↗</span>Preview Maps search</a>{#if draft.latitude !== undefined && draft.longitude !== undefined}<a href={mapsPinUrl(draft)} target="_blank" rel="noreferrer"><span>⌖</span>Preview captured pin</a>{/if}</div>
 						</section>
 					{/if}
@@ -1861,9 +1755,9 @@
 					{#if showDraftDetails && draft.destination !== 'List'}<div class="routing-card">
 						<div class="routing-heading"><div><b>Where should this go?</b><small>Trace inferred an action separately from its category.</small></div><span class={`route-confidence ${(draft.destinationConfidence || 'low').toLowerCase().replace(' ', '-')}`}>{draft.destinationConfidence === 'User selected' ? 'Your choice' : `${draft.destinationConfidence || 'Low'} confidence`}</span></div>
 						<div class="destination-picker" role="group" aria-label="Entry destination">
-							<button class:selected={draft.destination === 'Timeline'} type="button" aria-pressed={draft.destination === 'Timeline'} onclick={() => setDraftDestination('Timeline')}><span>≋</span><b>Timeline</b><small>Keep in Trace</small></button>
-							<button class:selected={draft.destination === 'Calendar'} type="button" aria-pressed={draft.destination === 'Calendar'} onclick={() => setDraftDestination('Calendar')}><span>▦</span><b>Calendar</b><small>Plan an event</small></button>
-							<button class:selected={draft.destination === 'Reminder'} type="button" aria-pressed={draft.destination === 'Reminder'} onclick={() => setDraftDestination('Reminder')}><span>!</span><b>Reminder</b><small>List under Plans</small></button>
+							<button class={{ selected: draft.destination === 'Timeline' }} type="button" aria-pressed={draft.destination === 'Timeline'} onclick={() => setDraftDestination('Timeline')}><span>≋</span><b>Timeline</b><small>Keep in Trace</small></button>
+							<button class={{ selected: draft.destination === 'Calendar' }} type="button" aria-pressed={draft.destination === 'Calendar'} onclick={() => setDraftDestination('Calendar')}><span>▦</span><b>Calendar</b><small>Plan an event</small></button>
+							<button class={{ selected: draft.destination === 'Reminder' }} type="button" aria-pressed={draft.destination === 'Reminder'} onclick={() => setDraftDestination('Reminder')}><span>!</span><b>Reminder</b><small>List under Plans</small></button>
 						</div>
 						{#if draft.destinationReason}<p class="routing-reason"><span>⌁</span>{draft.destinationReason}</p>{/if}
 

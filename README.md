@@ -8,7 +8,7 @@ The app is designed primarily for installation in Chrome on Android and supports
 
 - Bun
 - Svelte and SvelteKit
-- Supabase
+- IndexedDB
 - Static PWA deployment
 
 ## Local development
@@ -17,12 +17,6 @@ Install the dependencies:
 
 ```sh
 bun install
-```
-
-Copy the environment template and add the public values from your Supabase project:
-
-```sh
-cp .env.example .env
 ```
 
 Start the development server:
@@ -35,7 +29,7 @@ bun run dev
 
 ```sh
 bun run check
-bun test
+bun run test
 ```
 
 ## Production build
@@ -46,6 +40,6 @@ bun run build
 
 The static production site is written to `build/`.
 
-## Supabase
+## Data
 
-The initial database schema is available in `supabase/migrations/`. The app does not use it: entries are stored only on the device, and there is no login or sync.
+Everything is stored on the device, in IndexedDB. There is no login, server or sync. Export a backup from **Data** in the app.
