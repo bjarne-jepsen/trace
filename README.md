@@ -48,4 +48,4 @@ The static production site is written to `build/`.
 
 ## Supabase
 
-The initial database schema is available in `supabase/migrations/`. Authentication and external Google synchronization are intentionally not part of the current prototype.
+The initial database schema is available in `supabase/migrations/`. The app does not use it: entries are stored only on the device, and there is no login or sync.

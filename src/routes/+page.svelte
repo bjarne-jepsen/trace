@@ -302,8 +302,8 @@
 		if (entry.destination === 'Reminder' && detail === 'Notification on') detail = 'Reminder saved in Trace';
 		// Social plans no longer carry a status; a stale "Completed" would hide a plan from Plans for good.
 		const dropStatus = entry.category === 'Social' && entry.status !== undefined;
-		if (detail === entry.detail && entry.syncStatus !== 'Ready' && !dropStatus) return entry;
-		return { ...entry, detail, syncStatus: 'Local' as const, status: dropStatus ? undefined : entry.status };
+		if (detail === entry.detail && !dropStatus) return entry;
+		return { ...entry, detail, status: dropStatus ? undefined : entry.status };
 	}
 
 	// Timeline dates used to come straight from the parser and could not be edited, so a tinnitus score of
@@ -798,7 +798,6 @@
 							transcript: draft!.transcript,
 							destination: 'List',
 							status: 'Planned',
-							syncStatus: 'Local',
 							classificationConfidence: draft!.classificationConfidence,
 							classificationReason: draft!.classificationReason,
 							time,
@@ -862,25 +861,12 @@
 		draft.destinationReason = 'Action changed during confirmation';
 		draft.calendar = destination === 'Calendar';
 		draft.reminder = destination === 'Reminder';
-		draft.syncStatus = 'Local';
 		if (destination === 'Calendar') {
-			draft.externalProvider = 'Google Calendar';
 			draft.durationMinutes ??= 60;
-			draft.reminderMinutes ??= 30;
 			draftTimeConfirmed = Boolean(draft.scheduledTime);
-		} else if (destination === 'Reminder') {
-			draft.externalProvider = draft.scheduledTime ? 'Google Calendar' : 'Google Tasks';
-			draft.reminderMinutes = 0;
-			draftTimeConfirmed = true;
 		} else {
-			draft.externalProvider = undefined;
 			draftTimeConfirmed = true;
 		}
-	}
-
-	function updateDraftProvider() {
-		if (!draft || draft.destination !== 'Reminder') return;
-		draft.externalProvider = draft.scheduledTime ? 'Google Calendar' : 'Google Tasks';
 	}
 
 	function mapsSearchUrl(entry: EntryDraft) {
@@ -889,7 +875,6 @@
 			queryParts.push(`${entry.latitude},${entry.longitude}`);
 		}
 		const parameters = new URLSearchParams({ api: '1', query: queryParts.join(', ') || 'Nearby places' });
-		if (entry.googlePlaceId) parameters.set('query_place_id', entry.googlePlaceId);
 		parameters.set('utm_source', 'trace');
 		parameters.set('utm_campaign', 'place_details_search');
 		return `https://www.google.com/maps/search/?${parameters.toString()}`;
@@ -1032,7 +1017,6 @@
 		draft.scheduledTimeAssumed = undefined;
 		draft.scheduledTimeAlternative = undefined;
 		draftTimeConfirmed = true;
-		updateDraftProvider();
 	}
 
 	function useAlternativeTime() {
@@ -1245,12 +1229,6 @@
 		draft.calendar = draft.destination === 'Calendar';
 		draft.reminder = draft.destination === 'Reminder';
 		draft.eventTime = draft.scheduledTime;
-		draft.syncStatus = 'Local';
-		draft.externalProvider = draft.destination === 'Calendar'
-			? 'Google Calendar'
-			: draft.destination === 'Reminder'
-				? (draft.scheduledTime ? 'Google Calendar' : 'Google Tasks')
-				: undefined;
 		if (draft.category === 'Place') {
 			draft.placeAddress = draft.placeAddress?.trim() || undefined;
 			refreshPlaceLinks(draft);
@@ -1407,13 +1385,7 @@
 			classificationReason: categoryChanged ? 'Category changed after capture' : editingEntry.classificationReason,
 			calendar: editingEntry.destination === 'Calendar',
 			reminder: editingEntry.destination === 'Reminder',
-			eventTime: scheduledTime,
-			externalProvider: editingEntry.destination === 'Calendar'
-				? 'Google Calendar'
-				: editingEntry.destination === 'Reminder'
-					? (scheduledTime ? 'Google Calendar' : 'Google Tasks')
-					: undefined,
-			syncStatus: 'Local'
+			eventTime: scheduledTime
 		};
 		if (updated.category === 'Place') {
 			updated.placeAddress = updated.placeAddress?.trim() || undefined;
@@ -1424,7 +1396,6 @@
 			updated.longitude = undefined;
 			updated.locationAccuracy = undefined;
 			updated.locationCapturedAt = undefined;
-			updated.googlePlaceId = undefined;
 			updated.mapsSearchUrl = undefined;
 			updated.mapsPinUrl = undefined;
 		}
@@ -1453,8 +1424,7 @@
 		if (entry.destination !== 'Reminder') return;
 		const updated: TimelineEntry = {
 			...entry,
-			status: 'Completed',
-			syncStatus: 'Local'
+			status: 'Completed'
 		};
 		try {
 			await saveLocalEntry(updated);
@@ -1806,7 +1776,7 @@
 								{#if placeLocationMessage}<p class:error={placeLocationState === 'error'}>{placeLocationMessage}</p>{/if}
 							</section>
 						{/if}
-						{#if editingEntry.destination !== 'Timeline'}<p class="edit-route-note"><span>○</span>Saved only in Trace. Google connection is not enabled yet.</p>{/if}
+						{#if editingEntry.destination !== 'Timeline'}<p class="edit-route-note"><span>○</span>Listed under Plans. Trace does not send alerts.</p>{/if}
 						<p class="edit-captured-at">Originally captured {formatDateTime24(editingEntry.capturedAt)}</p>
 						{#if editError}<p class="draft-save-error" role="alert"><span>!</span>{editError}</p>{/if}
 						<div class="sheet-actions"><button type="button" onclick={closeEntryEditor}>Cancel</button><button class="confirm" type="submit">Save changes</button></div>
@@ -1893,7 +1863,7 @@
 						<div class="destination-picker" role="group" aria-label="Entry destination">
 							<button class:selected={draft.destination === 'Timeline'} type="button" aria-pressed={draft.destination === 'Timeline'} onclick={() => setDraftDestination('Timeline')}><span>≋</span><b>Timeline</b><small>Keep in Trace</small></button>
 							<button class:selected={draft.destination === 'Calendar'} type="button" aria-pressed={draft.destination === 'Calendar'} onclick={() => setDraftDestination('Calendar')}><span>▦</span><b>Calendar</b><small>Plan an event</small></button>
-							<button class:selected={draft.destination === 'Reminder'} type="button" aria-pressed={draft.destination === 'Reminder'} onclick={() => setDraftDestination('Reminder')}><span>!</span><b>Reminder</b><small>Prompt me later</small></button>
+							<button class:selected={draft.destination === 'Reminder'} type="button" aria-pressed={draft.destination === 'Reminder'} onclick={() => setDraftDestination('Reminder')}><span>!</span><b>Reminder</b><small>List under Plans</small></button>
 						</div>
 						{#if draft.destinationReason}<p class="routing-reason"><span>⌁</span>{draft.destinationReason}</p>{/if}
 
@@ -1904,7 +1874,7 @@
 								<label>Duration<select bind:value={draft.durationMinutes}><option value={30}>30 minutes</option><option value={60}>1 hour</option><option value={90}>1½ hours</option><option value={120}>2 hours</option><option value={180}>3 hours</option></select></label>
 							{/if}
 						</div>
-						{#if draft.destination !== 'Timeline'}<div class="google-route-note"><span>○</span><div><b>Saved in Trace only</b><small>Nothing will be sent to Google until you choose to connect it later.</small></div></div>{/if}
+						{#if draft.destination !== 'Timeline'}<div class="plan-route-note"><span>○</span><div><b>Listed under Plans</b><small>Trace does not send alerts.</small></div></div>{/if}
 					</div>
 					{/if}
 					{#if draftSaveError}<p class="draft-save-error" role="alert"><span>!</span>{draftSaveError}</p>{/if}

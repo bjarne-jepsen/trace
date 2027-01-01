@@ -259,7 +259,6 @@ describe('honest interpretation details', () => {
 	test('does not claim that a local reminder will notify the user', () => {
 		const entry = interpretEntry('Remind me to call Michael tomorrow');
 		expect(entry.detail).toBe('Reminder saved in Trace');
-		expect(entry.syncStatus).toBe('Local');
 	});
 });
 
