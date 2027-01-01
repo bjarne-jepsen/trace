@@ -970,7 +970,6 @@ select {
 .answer-card { margin-top: 16px; padding: 16px; border: 1px solid var(--line); border-radius: 18px; background: #fbfaf5; }
 .answer-question { margin: 0 0 6px; color: var(--muted); font-size: 0.8125rem; }
 .answer-card h3 { margin: 0; font-size: 1.125rem; line-height: 1.35; letter-spacing: -0.02em; }
-.answer-note { margin: 8px 0 0; color: #6e5a1c; font-size: 0.75rem; }
 .answer-card ul { display: grid; margin: 14px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
 .answer-card li { border-bottom: 1px solid var(--line); }
 .answer-card li > button {

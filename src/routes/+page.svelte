@@ -1459,6 +1459,10 @@
 	{#if entry.category === 'Place'}<div class={`place-map-actions ${extraClass}`}><a href={entry.mapsSearchUrl || mapsSearchUrl(entry)} target="_blank" rel="noreferrer"><span>↗</span>Find in Maps</a>{#if entry.latitude !== undefined && entry.longitude !== undefined}<a href={entry.mapsPinUrl || mapsPinUrl(entry)} target="_blank" rel="noreferrer"><span>⌖</span>Captured pin</a>{/if}</div>{/if}
 {/snippet}
 
+{#snippet knownAbout(entry: TimelineEntry, notes: TimelineEntry[])}
+	{#if notes.length}<div class="person-notes"><b>What you know</b><ul>{#each notes.slice(0, 3) as note (note.id)}<li>{#if (entry.people?.length || 0) > 1 && !startsWithName(note)}<span>{note.person}</span>{/if}{note.title}</li>{/each}</ul></div>{/if}
+{/snippet}
+
 {#snippet traceCard(entry: TimelineEntry)}
 	<article class="timeline-item">
 		<button class="timeline-entry-open" type="button" onclick={() => beginEntryEdit(entry)} aria-label={`Open ${entry.transcript}`}>
@@ -1508,9 +1512,9 @@
 		</header>
 
 		<nav class="trace-tabs" aria-label="Trace sections">
-			<button class:active={activeTab === 'today'} aria-current={activeTab === 'today' ? 'page' : undefined} type="button" onclick={showToday}>Today</button>
-			<button class:active={activeTab === 'upcoming'} aria-current={activeTab === 'upcoming' ? 'page' : undefined} type="button" onclick={showUpcoming}>Plans{#if actionableEntries.length}<span aria-label={`${actionableEntries.length} open`}>{actionableEntries.length}</span>{/if}</button>
-			<button class:active={activeTab === 'timeline'} aria-current={activeTab === 'timeline' ? 'page' : undefined} type="button" onclick={showTimeline}>Archive</button>
+			<button class={{ active: activeTab === 'today' }} aria-current={activeTab === 'today' ? 'page' : undefined} type="button" onclick={showToday}>Today</button>
+			<button class={{ active: activeTab === 'upcoming' }} aria-current={activeTab === 'upcoming' ? 'page' : undefined} type="button" onclick={showUpcoming}>Plans{#if actionableEntries.length}<span aria-label={`${actionableEntries.length} open`}>{actionableEntries.length}</span>{/if}</button>
+			<button class={{ active: activeTab === 'timeline' }} aria-current={activeTab === 'timeline' ? 'page' : undefined} type="button" onclick={showTimeline}>Archive</button>
 		</nav>
 
 		{#if captureOpen && !draft}
@@ -1518,19 +1522,18 @@
 			<section class="capture-sheet" aria-label="Quick capture">
 				<header><span>Quick capture</span><button type="button" onclick={closeCapture} disabled={captureState === 'processing'}>Close</button></header>
 		<div class="capture-methods" aria-label="Choose a capture method">
-			<button type="button" class:active={!showManual} onclick={() => setCaptureMethod('voice')} disabled={captureState !== 'idle'} aria-pressed={!showManual}><span class="voice-method-icon" aria-hidden="true"><i></i></span>Speak</button>
-			<button type="button" class:active={showManual} onclick={() => setCaptureMethod('type')} disabled={captureState !== 'idle'} aria-pressed={showManual}><span aria-hidden="true">⌨</span>Type or dictate</button>
+			<button type="button" class={{ active: !showManual }} onclick={() => setCaptureMethod('voice')} disabled={captureState !== 'idle'} aria-pressed={!showManual}><span class="voice-method-icon" aria-hidden="true"><i></i></span>Speak</button>
+			<button type="button" class={{ active: showManual }} onclick={() => setCaptureMethod('type')} disabled={captureState !== 'idle'} aria-pressed={showManual}><span aria-hidden="true">⌨</span>Type or dictate</button>
 		</div>
 		<div class="capture-language" aria-label="Voice recognition language">
 			<span>Voice language</span>
-			<div><button type="button" class:active={captureLanguage === 'da-DK'} onclick={() => setCaptureLanguage('da-DK')} disabled={captureState !== 'idle'} aria-pressed={captureLanguage === 'da-DK'}>Dansk</button><button type="button" class:active={captureLanguage === 'en-US'} onclick={() => setCaptureLanguage('en-US')} disabled={captureState !== 'idle'} aria-pressed={captureLanguage === 'en-US'}>English</button></div>
+			<div><button type="button" class={{ active: captureLanguage === 'da-DK' }} onclick={() => setCaptureLanguage('da-DK')} disabled={captureState !== 'idle'} aria-pressed={captureLanguage === 'da-DK'}>Dansk</button><button type="button" class={{ active: captureLanguage === 'en-US' }} onclick={() => setCaptureLanguage('en-US')} disabled={captureState !== 'idle'} aria-pressed={captureLanguage === 'en-US'}>English</button></div>
 		</div>
 
 		{#if answer}
 			<section class="answer-card" aria-live="polite" aria-label="Answer from your traces">
 				<p class="answer-question">“{askedText}”</p>
 				<h3>{answer.summary}</h3>
-				{#if answer.partial}<p class="answer-note">No trace matched every word. These are the closest.</p>{/if}
 				{#if answer.entries.length}
 					<ul>
 						{#each answer.entries as entry (entry.id)}
@@ -1542,7 +1545,7 @@
 				<div class="answer-actions"><button type="button" onclick={clearAnswer}>Ask or capture again</button><button type="button" onclick={saveQuestionAsTrace}>Save as a trace instead</button></div>
 			</section>
 		{:else}
-		<section class:listening={captureState === 'listening'} class:typing={showManual} class="capture-card" aria-live="polite">
+		<section class={['capture-card', { listening: captureState === 'listening', typing: showManual }]} aria-live="polite">
 			<div class="ambient ambient-one"></div><div class="ambient ambient-two"></div>
 			{#if showManual}
 				<form class="typed-capture" onsubmit={submitManual}>
@@ -1562,7 +1565,7 @@
 							{#if captureState === 'processing'}<span class="spinner"></span>{:else}<span class="mic-glyph"><i></i><b></b><em></em></span>{/if}
 						</button>
 					</div>
-					<div class:active={captureState === 'listening'} class="waveform" aria-hidden="true">{#each bars as height}<i style:height={`${height}px`}></i>{/each}</div>
+					<div class={['waveform', { active: captureState === 'listening' }]} aria-hidden="true">{#each bars as height}<i style:height={`${height}px`}></i>{/each}</div>
 				</div>
 			{/if}
 		</section>
@@ -1621,7 +1624,7 @@
 				<div class="section-heading"><div><p class="eyebrow">Archive</p><h2>Your full timeline</h2></div><span class="entry-count">{filteredTimeline.length}</span></div>
 				<div class="timeline-tools">
 					<label class="timeline-search"><span aria-hidden="true">⌕</span><input type="search" bind:value={timelineQuery} placeholder="Search people, places, notes…" aria-label="Search your timeline" />{#if timelineQuery}<button type="button" onclick={() => (timelineQuery = '')} aria-label="Clear timeline search">×</button>{/if}</label>
-					<div class="timeline-filters" role="group" aria-label="Filter timeline by category"><button class:active={timelineFilter === 'All'} aria-pressed={timelineFilter === 'All'} type="button" onclick={() => (timelineFilter = 'All')}>All</button>{#each availableTimelineCategories as category}<button class:active={timelineFilter === category} aria-pressed={timelineFilter === category} type="button" onclick={() => (timelineFilter = category)}><i class={`category-dot ${category.toLowerCase()}`}></i>{category}</button>{/each}</div>
+					<div class="timeline-filters" role="group" aria-label="Filter timeline by category"><button class={{ active: timelineFilter === 'All' }} aria-pressed={timelineFilter === 'All'} type="button" onclick={() => (timelineFilter = 'All')}>All</button>{#each availableTimelineCategories as category}<button class={{ active: timelineFilter === category }} aria-pressed={timelineFilter === category} type="button" onclick={() => (timelineFilter = category)}><i class={`category-dot ${category.toLowerCase()}`}></i>{category}</button>{/each}</div>
 				</div>
 				<div class="timeline-groups">
 					{#if loadingEntries}<div class="timeline-empty"><span class="spinner dark"></span><p>Opening your timeline…</p></div>{:else if timeline.length === 0}<div class="timeline-empty"><span>＋</span><strong>Your timeline is ready</strong><p>Your first confirmed capture will appear here.</p></div>{:else if filteredTimeline.length === 0}<div class="timeline-empty"><span>⌕</span><strong>No matching traces</strong><p>Try another word or choose a different category.</p><button type="button" onclick={() => { timelineQuery = ''; timelineFilter = 'All'; }}>Clear filters</button></div>{:else}{#each timelineGroups as group (group.key)}<section class="timeline-day-group"><header><h3>{group.label}</h3><span>{group.entries.length}</span></header><div class="timeline-list">{#each group.entries as entry (entry.id)}{@render traceCard(entry)}{/each}</div></section>{/each}{/if}
@@ -1662,11 +1665,10 @@
 				{:else}
 					<div class="upcoming-groups">
 						{#each upcomingGroups as group (group.key)}
-							<section class:overdue={group.key === 'overdue'} class="upcoming-group">
+							<section class={['upcoming-group', { overdue: group.key === 'overdue' }]}>
 								<div class="upcoming-group-heading"><h2>{group.label}</h2><span>{group.entries.length}</span></div>
 								<div class="upcoming-list">
 									{#each group.entries as entry (entry.id)}
-										{@const notes = notesAbout(entry.people)}
 										<article class={`upcoming-item ${entry.destination.toLowerCase()}`}>
 											<div class="upcoming-item-top"><span class="upcoming-symbol" aria-hidden="true">{entry.destination === 'Calendar' ? '▦' : '!'}</span><div><div class="upcoming-meta"><span>{entry.destination}</span>{#if entry.category !== entry.destination}<i>·</i><span>{entry.category}</span>{/if}</div><h3>{entry.title}</h3></div></div>
 											<p class="upcoming-detail">“{entry.transcript}”</p>
@@ -1675,7 +1677,7 @@
 												{#if entry.destination === 'Calendar' && entry.durationMinutes}<span><i>↔</i>{entry.durationMinutes} minutes</span>{/if}
 												{#if entry.people?.length}<span><i>☺</i>{entry.people.join(' & ')}</span>{/if}
 											</div>
-											{#if notes.length}<div class="person-notes"><b>What you know</b><ul>{#each notes.slice(0, 3) as note (note.id)}<li>{#if (entry.people?.length || 0) > 1 && !startsWithName(note)}<span>{note.person}</span>{/if}{note.title}</li>{/each}</ul></div>{/if}
+											{@render knownAbout(entry, notesAbout(entry.people))}
 											<div class="upcoming-actions">
 												<button type="button" onclick={() => beginEntryEdit(entry)}>{entry.scheduledDate ? 'Reschedule or edit' : 'Add a date'}</button>
 												{#if entry.destination === 'Reminder'}<button class="complete" type="button" onclick={() => completeReminder(entry)}>Mark done</button>{/if}
@@ -1699,10 +1701,10 @@
 					<div class="sheet-handle"></div>
 					<div class="sheet-heading"><div><span class="data-tools-symbol">↧</span><div><p>Stored on this device</p><h2 id="data-tools-title">Settings and data</h2></div></div><button type="button" onclick={() => (showDataTools = false)} aria-label="Close data tools">×</button></div>
 					<div class="data-summary"><article><span>Entries</span><strong>{timeline.length}</strong></article><article><span>Storage</span><strong>This device</strong>{#if storagePersisted !== null}<small>{storagePersisted ? 'Protected from automatic clean-up' : 'Chrome may clear it if space runs low'}</small>{/if}</article></div>
-					<div class="backup-status"><span class:ready={Boolean(lastBackupAt)}>{lastBackupAt ? '✓' : '!'}</span><div><b>{formatLastBackup()}</b><small>A backup protects your timeline if Chrome’s site data is cleared.</small></div></div>
+					<div class="backup-status"><span class={{ ready: Boolean(lastBackupAt) }}>{lastBackupAt ? '✓' : '!'}</span><div><b>{formatLastBackup()}</b><small>A backup protects your timeline if Chrome’s site data is cleared.</small></div></div>
 					<div class="data-actions">
 						<button type="button" onclick={exportBackup}><span>↓</span><div><b>Export backup</b><small>Download every entry as a Trace JSON file</small></div></button>
-						<label class:disabled={restoringBackup}><span>↑</span><div><b>{restoringBackup ? 'Restoring…' : 'Restore backup'}</b><small>Merge a previous Trace backup into this device</small></div><input type="file" accept="application/json,.json" disabled={restoringBackup} onchange={restoreBackup} /></label>
+						<label class={{ disabled: restoringBackup }}><span>↑</span><div><b>{restoringBackup ? 'Restoring…' : 'Restore backup'}</b><small>Merge a previous Trace backup into this device</small></div><input type="file" accept="application/json,.json" disabled={restoringBackup} onchange={restoreBackup} /></label>
 					</div>
 					<p class="merge-note"><span>i</span>Restore never deletes current entries. Matching IDs are updated and everything else is merged.</p>
 					<section class="command-settings" aria-labelledby="command-settings-title">
@@ -1770,10 +1772,10 @@
 						</div>
 						{#if editingEntry.destination === 'Timeline'}<p class="field-hint">Leave the date empty to keep the day it was captured.</p>{/if}
 						{#if editingEntry.category === 'Place'}
-							<section class:attached={editingEntry.latitude !== undefined && editingEntry.longitude !== undefined} class="edit-place-location">
+							<section class={['edit-place-location', { attached: editingEntry.latitude !== undefined && editingEntry.longitude !== undefined }]}>
 								<div><span>⌖</span><div><b>{editingEntry.latitude !== undefined && editingEntry.longitude !== undefined ? 'Location attached' : 'No precise location attached'}</b><small>{editingEntry.latitude !== undefined && editingEntry.longitude !== undefined ? `${editingEntry.latitude}, ${editingEntry.longitude}${editingEntry.locationAccuracy ? ` · about ${editingEntry.locationAccuracy} m` : ''}` : 'Attach where you are now, or rely on the name and address.'}</small></div></div>
 								<div class="edit-place-actions"><button type="button" disabled={placeLocationState === 'requesting'} onclick={() => attachCurrentLocation('edit')}>{placeLocationState === 'requesting' ? 'Locating…' : editingEntry.latitude !== undefined ? 'Update location' : 'Attach current location'}</button>{#if editingEntry.latitude !== undefined}<button class="remove" type="button" onclick={() => removePlaceLocation('edit')}>Remove</button>{/if}</div>
-								{#if placeLocationMessage}<p class:error={placeLocationState === 'error'}>{placeLocationMessage}</p>{/if}
+								{#if placeLocationMessage}<p class={{ error: placeLocationState === 'error' }}>{placeLocationMessage}</p>{/if}
 							</section>
 						{/if}
 						{#if editingEntry.destination !== 'Timeline'}<p class="edit-route-note"><span>○</span>Listed under Plans. Trace does not send alerts.</p>{/if}
@@ -1811,7 +1813,7 @@
 									{#if draft.category !== 'Social' && draft.category !== 'Wellbeing' && draft.category !== 'Person' && !fillerDetails.has(draft.detail)}<div><span>Detail</span><b>{draft.detail}</b></div>{/if}
 								</div>
 								{#if draft.category === 'Wellbeing'}
-									<div class="score-picker" role="group" aria-label="Score from 0 to 10, optional"><p><b>Score</b><small>{draft.wellbeingScore === undefined ? 'Optional · tap to add' : 'Tap again to clear'}</small></p><div>{#each wellbeingScores as score}<button type="button" class:selected={draft.wellbeingScore === score} aria-pressed={draft.wellbeingScore === score} onclick={() => setDraftScore(score)}>{score}</button>{/each}</div></div>
+									<div class="score-picker" role="group" aria-label="Score from 0 to 10, optional"><p><b>Score</b><small>{draft.wellbeingScore === undefined ? 'Optional · tap to add' : 'Tap again to clear'}</small></p><div>{#each wellbeingScores as score}<button type="button" class={{ selected: draft.wellbeingScore === score }} aria-pressed={draft.wellbeingScore === score} onclick={() => setDraftScore(score)}>{score}</button>{/each}</div></div>
 								{/if}
 							</div>
 						{/if}
@@ -1846,14 +1848,14 @@
 					{#if draft.destination !== 'List'}<button class="confirmation-detail-toggle" type="button" aria-expanded={showDraftDetails} onclick={() => (showDraftDetails = !showDraftDetails)}><span>{showDraftDetails ? '−' : '+'}</span><div><b>{showDraftDetails ? 'Hide details' : draft.category === 'Place' ? 'Add location, date or destination' : 'Change date, time or destination'}</b><small>{draft.destination} · {draftWhen}</small></div><i aria-hidden="true">{showDraftDetails ? '⌃' : '⌄'}</i></button>{/if}
 
 					{#if showDraftDetails && draft.category === 'Place'}
-						<section class:attached={draft.latitude !== undefined && draft.longitude !== undefined} class="place-handoff-card">
+						<section class={['place-handoff-card', { attached: draft.latitude !== undefined && draft.longitude !== undefined }]}>
 							<div class="place-handoff-heading"><span>⌖</span><div><p>Maps handoff</p><h3>Remember where you found it</h3><small>Location is attached only when you choose it.</small></div></div>
 							<label>Address or area <small>optional</small><input bind:value={draft.placeAddress} placeholder="e.g. Vesterbro, Copenhagen" /></label>
 							<div class="place-location-status">
 								<div><b>{draft.latitude !== undefined && draft.longitude !== undefined ? 'Current position attached' : 'No precise position yet'}</b><small>{draft.latitude !== undefined && draft.longitude !== undefined ? `${draft.latitude}, ${draft.longitude}${draft.locationAccuracy ? ` · about ${draft.locationAccuracy} m accuracy` : ''}` : 'Trace can save your phone’s current coordinates with this place.'}</small></div>
 								<button type="button" disabled={placeLocationState === 'requesting'} onclick={() => attachCurrentLocation('draft')}>{placeLocationState === 'requesting' ? 'Locating…' : draft.latitude !== undefined ? 'Update' : 'Attach location'}</button>
 							</div>
-							{#if placeLocationMessage}<p class:error={placeLocationState === 'error'} class="place-location-message"><span>{placeLocationState === 'error' ? '!' : '✓'}</span>{placeLocationMessage}{#if draft.latitude !== undefined}<button type="button" onclick={() => removePlaceLocation('draft')}>Remove</button>{/if}</p>{/if}
+							{#if placeLocationMessage}<p class={['place-location-message', { error: placeLocationState === 'error' }]}><span>{placeLocationState === 'error' ? '!' : '✓'}</span>{placeLocationMessage}{#if draft.latitude !== undefined}<button type="button" onclick={() => removePlaceLocation('draft')}>Remove</button>{/if}</p>{/if}
 							<div class="maps-preview-actions"><a href={mapsSearchUrl(draft)} target="_blank" rel="noreferrer"><span>↗</span>Preview Maps search</a>{#if draft.latitude !== undefined && draft.longitude !== undefined}<a href={mapsPinUrl(draft)} target="_blank" rel="noreferrer"><span>⌖</span>Preview captured pin</a>{/if}</div>
 						</section>
 					{/if}
@@ -1861,9 +1863,9 @@
 					{#if showDraftDetails && draft.destination !== 'List'}<div class="routing-card">
 						<div class="routing-heading"><div><b>Where should this go?</b><small>Trace inferred an action separately from its category.</small></div><span class={`route-confidence ${(draft.destinationConfidence || 'low').toLowerCase().replace(' ', '-')}`}>{draft.destinationConfidence === 'User selected' ? 'Your choice' : `${draft.destinationConfidence || 'Low'} confidence`}</span></div>
 						<div class="destination-picker" role="group" aria-label="Entry destination">
-							<button class:selected={draft.destination === 'Timeline'} type="button" aria-pressed={draft.destination === 'Timeline'} onclick={() => setDraftDestination('Timeline')}><span>≋</span><b>Timeline</b><small>Keep in Trace</small></button>
-							<button class:selected={draft.destination === 'Calendar'} type="button" aria-pressed={draft.destination === 'Calendar'} onclick={() => setDraftDestination('Calendar')}><span>▦</span><b>Calendar</b><small>Plan an event</small></button>
-							<button class:selected={draft.destination === 'Reminder'} type="button" aria-pressed={draft.destination === 'Reminder'} onclick={() => setDraftDestination('Reminder')}><span>!</span><b>Reminder</b><small>List under Plans</small></button>
+							<button class={{ selected: draft.destination === 'Timeline' }} type="button" aria-pressed={draft.destination === 'Timeline'} onclick={() => setDraftDestination('Timeline')}><span>≋</span><b>Timeline</b><small>Keep in Trace</small></button>
+							<button class={{ selected: draft.destination === 'Calendar' }} type="button" aria-pressed={draft.destination === 'Calendar'} onclick={() => setDraftDestination('Calendar')}><span>▦</span><b>Calendar</b><small>Plan an event</small></button>
+							<button class={{ selected: draft.destination === 'Reminder' }} type="button" aria-pressed={draft.destination === 'Reminder'} onclick={() => setDraftDestination('Reminder')}><span>!</span><b>Reminder</b><small>List under Plans</small></button>
 						</div>
 						{#if draft.destinationReason}<p class="routing-reason"><span>⌁</span>{draft.destinationReason}</p>{/if}
 
