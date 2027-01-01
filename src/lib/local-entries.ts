@@ -27,19 +27,18 @@ function complete(transaction: IDBTransaction) {
 	});
 }
 
-function normalizeEntry(entry: TimelineEntry): TimelineEntry {
+/** Written by versions that planned to sync with Google. Dropped whenever an entry is read or saved. */
+const RETIRED_FIELDS = ['externalProvider', 'externalId', 'syncStatus', 'reminderMinutes', 'googlePlaceId'];
+
+export function normalizeEntry(entry: TimelineEntry): TimelineEntry {
 	const destination: EntryDestination = entry.destination || (entry.calendar ? 'Calendar' : entry.reminder ? 'Reminder' : 'Timeline');
-	const scheduledTime = entry.scheduledTime || entry.eventTime || undefined;
+	const current = Object.fromEntries(Object.entries(entry).filter(([field]) => !RETIRED_FIELDS.includes(field))) as TimelineEntry;
 	return {
-		...entry,
+		...current,
 		destination,
-		scheduledTime,
+		scheduledTime: entry.scheduledTime || entry.eventTime || undefined,
 		calendar: destination === 'Calendar',
-		reminder: destination === 'Reminder',
-		externalProvider:
-			entry.externalProvider ||
-			(destination === 'Calendar' ? 'Google Calendar' : destination === 'Reminder' ? (scheduledTime ? 'Google Calendar' : 'Google Tasks') : undefined),
-		syncStatus: entry.syncStatus || (destination === 'Timeline' ? 'Local' : 'Ready')
+		reminder: destination === 'Reminder'
 	};
 }
 

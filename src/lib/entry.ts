@@ -6,8 +6,6 @@ export type EntryStatus = 'Planned' | 'Completed' | 'Tentative';
 export type ClassificationConfidence = 'High' | 'Medium' | 'Low' | 'User selected';
 /** "List" holds shopping items. They are kept out of the timeline, which is for things that happen. */
 export type EntryDestination = 'Timeline' | 'Calendar' | 'Reminder' | 'List';
-export type EntrySyncStatus = 'Local' | 'Ready' | 'Synced' | 'Failed';
-export type ExternalProvider = 'Google Calendar' | 'Google Tasks';
 
 export const ENTRY_CATEGORIES: EntryCategory[] = ['Wellbeing', 'Habit', 'Reminder', 'Place', 'Social', 'Person', 'Note', 'Shopping'];
 
@@ -43,19 +41,14 @@ export type EntryDraft = {
 	/** Minutes of activity the user described, logged or planned. */
 	activityMinutes?: number;
 	durationMinutes?: number;
-	reminderMinutes?: number;
 	seriesId?: string;
 	occurrenceIndex?: number;
 	occurrenceCount?: number;
-	externalProvider?: ExternalProvider;
-	externalId?: string;
-	syncStatus?: EntrySyncStatus;
 	placeAddress?: string;
 	latitude?: number;
 	longitude?: number;
 	locationAccuracy?: number;
 	locationCapturedAt?: string;
-	googlePlaceId?: string;
 	mapsSearchUrl?: string;
 	mapsPinUrl?: string;
 };
@@ -578,9 +571,6 @@ type Routing = {
 	scheduledTimeAssumed?: boolean;
 	scheduledTimeAlternative?: string;
 	durationMinutes?: number;
-	reminderMinutes?: number;
-	externalProvider?: ExternalProvider;
-	syncStatus: EntrySyncStatus;
 };
 
 function routeEntry(text: string, category: EntryCategory, schedule: Schedule, historical: boolean): Routing {
@@ -589,8 +579,7 @@ function routeEntry(text: string, category: EntryCategory, schedule: Schedule, h
 		scheduledDates: schedule.dates,
 		scheduledTime: schedule.time?.time,
 		scheduledTimeAssumed: schedule.time?.assumed || undefined,
-		scheduledTimeAlternative: schedule.time?.alternative,
-		syncStatus: 'Local' as const
+		scheduledTimeAlternative: schedule.time?.alternative
 	};
 	const explicitReminder = text.match(REMINDER_PATTERN);
 	const calendarSignal = text.match(
@@ -602,17 +591,14 @@ function routeEntry(text: string, category: EntryCategory, schedule: Schedule, h
 			...timing,
 			destination: 'Reminder',
 			confidence: 'High',
-			reason: `Action inferred from “${explicitReminder[1]}”`,
-			reminderMinutes: 0,
-			externalProvider: timing.scheduledTime ? 'Google Calendar' : 'Google Tasks'
+			reason: `Action inferred from “${explicitReminder[1]}”`
 		};
 	}
 
-	const upcoming = { durationMinutes: 60, reminderMinutes: 30, externalProvider: 'Google Calendar' as const };
 	if (!historical && calendarSignal && (timing.scheduledDate || timing.scheduledTime)) {
 		return {
 			...timing,
-			...upcoming,
+			durationMinutes: 60,
 			destination: 'Calendar',
 			confidence: 'High',
 			reason: `Upcoming “${calendarSignal[1]}” with scheduling details`
@@ -624,16 +610,13 @@ function routeEntry(text: string, category: EntryCategory, schedule: Schedule, h
 			...timing,
 			destination: 'Reminder',
 			confidence: 'Medium',
-			reason: 'Task with an upcoming date',
-			reminderMinutes: 0,
-			externalProvider: timing.scheduledTime ? 'Google Calendar' : 'Google Tasks'
+			reason: 'Task with an upcoming date'
 		};
 	}
 
 	if (!historical && category === 'Social' && timing.scheduledDate) {
 		return {
 			...timing,
-			...upcoming,
 			durationMinutes: 120,
 			destination: 'Calendar',
 			confidence: 'Medium',
@@ -644,7 +627,6 @@ function routeEntry(text: string, category: EntryCategory, schedule: Schedule, h
 	if (!historical && category === 'Habit' && timing.scheduledDate) {
 		return {
 			...timing,
-			...upcoming,
 			durationMinutes: durationMinutesFrom(text) || 60,
 			destination: 'Calendar',
 			confidence: 'Medium',
@@ -821,7 +803,6 @@ export function interpretEntry(transcript: string, now = new Date(), options: In
 	const local = {
 		transcript: text,
 		destinationConfidence: 'High' as const,
-		syncStatus: 'Local' as const,
 		classificationConfidence: 'High' as const,
 		calendar: false,
 		reminder: false
@@ -877,7 +858,7 @@ function commandDraft(
 	rest: string,
 	today: Date,
 	todayKey: string,
-	local: Pick<EntryDraft, 'transcript' | 'destinationConfidence' | 'syncStatus' | 'classificationConfidence' | 'calendar' | 'reminder'>
+	local: Pick<EntryDraft, 'transcript' | 'destinationConfidence' | 'classificationConfidence' | 'calendar' | 'reminder'>
 ): EntryDraft | null {
 	const reason = `Command word “${command.word}”`;
 	const name = capitalize(command.word.trim());
@@ -950,9 +931,6 @@ function draftFor(text: string, classification: Classification, today: Date, tod
 		scheduledTimeAssumed: routing.scheduledTimeAssumed,
 		scheduledTimeAlternative: routing.scheduledTimeAlternative,
 		durationMinutes: routing.durationMinutes,
-		reminderMinutes: routing.reminderMinutes,
-		externalProvider: routing.externalProvider,
-		syncStatus: routing.syncStatus,
 		calendar: routing.destination === 'Calendar',
 		reminder: routing.destination === 'Reminder',
 		classificationConfidence: classification.confidence,
