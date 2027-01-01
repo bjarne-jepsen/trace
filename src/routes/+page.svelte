@@ -3,6 +3,7 @@
 	import {
 		ENTRY_CATEGORIES,
 		interpretEntry,
+		reinterpretEntry,
 		shoppingItemKey,
 		type EntryCategory,
 		type EntryDestination,
@@ -12,6 +13,8 @@
 	import { deleteLocalEntry, listLocalEntries, saveLocalEntries, saveLocalEntry } from '$lib/local-entries';
 	import { createBackup, planRestore, readBackup } from '$lib/backup';
 	import { getPhoto, listPhotoIds, savePhoto } from '$lib/photos';
+	import { createOverlayHistory } from '$lib/overlay-history';
+	import { speechRecognition, startSpeech, type SpeechEnd } from '$lib/speech';
 	import { dateKeyAfter, describeSchedule, localDateKey, parseDateKey, relativeDayLabel } from '$lib/dates';
 	import {
 		COMMAND_CATEGORIES,
@@ -42,23 +45,6 @@
 	};
 	type PlaceLocationTarget = 'draft' | 'edit';
 	type PlaceLocationState = 'idle' | 'requesting' | 'attached' | 'error';
-	type RecognitionResult = { isFinal: boolean; 0: { transcript: string } };
-	type RecognitionLike = {
-		lang: string;
-		continuous: boolean;
-		interimResults: boolean;
-		start(): void;
-		stop(): void;
-		abort(): void;
-		onresult: ((event: { results: ArrayLike<RecognitionResult> }) => void) | null;
-		onerror: ((event: { error?: string }) => void) | null;
-		onend: (() => void) | null;
-	};
-	type RecognitionConstructor = new () => RecognitionLike;
-	type SpeechWindow = Window & {
-		SpeechRecognition?: RecognitionConstructor;
-		webkitSpeechRecognition?: RecognitionConstructor;
-	};
 
 	const bars = [12, 20, 31, 17, 39, 24, 45, 28, 36, 18, 29, 14];
 	const timelineCategories = TIMELINE_CATEGORIES;
@@ -140,15 +126,7 @@
 	let timelineFilter = $state<TimelineFilter>('All');
 	let showAllAhead = $state(false);
 
-	let recognition: RecognitionLike | null = null;
-	let stream: MediaStream | null = null;
-	let recorder: MediaRecorder | null = null;
-	let transcript = '';
-	let recognitionPrefix = '';
-	let finishing = false;
-	let stopping = false;
-	let stopTimeout: number | undefined;
-	let restartTimeout: number | undefined;
+	let speech: ReturnType<typeof startSpeech> | null = null;
 	let noticeTimeout: number | undefined;
 
 	const day = $derived(
@@ -261,7 +239,7 @@
 		}
 		return groups.filter((group) => group.entries.length > 0);
 	});
-	const overlayOpen = $derived(Boolean(captureOpen || draft || editingEntry || showDataTools));
+	const openSheets = $derived([captureOpen, draft, editingEntry, showDataTools].filter(Boolean).length);
 	const draftWhen = $derived.by(() => {
 		if (!draft) return '';
 		if (draft.scheduledDates && draft.scheduledDates.length > 1) {
@@ -382,34 +360,23 @@
 		const clockTimer = window.setInterval(refreshToday, 60_000);
 		return () => {
 			window.clearInterval(clockTimer);
-			if (stopTimeout !== undefined) window.clearTimeout(stopTimeout);
-			if (restartTimeout !== undefined) window.clearTimeout(restartTimeout);
 			if (noticeTimeout !== undefined) window.clearTimeout(noticeTimeout);
-			recognition?.abort();
-			stream?.getTracks().forEach((track) => track.stop());
+			speech?.cancel();
 		};
 	});
 
-	// Android's back gesture should close the open sheet, not leave the app.
-	let overlayHistoryEntry = false;
-	$effect(() => {
-		if (overlayOpen && !overlayHistoryEntry) {
-			window.history.pushState({ traceOverlay: true }, '');
-			overlayHistoryEntry = true;
-		} else if (!overlayOpen && overlayHistoryEntry) {
-			overlayHistoryEntry = false;
-			if (window.history.state?.traceOverlay) window.history.back();
-		}
-	});
+	const overlayHistory = createOverlayHistory(
+		{ pushState: (state, unused) => window.history.pushState(state, unused), go: (steps) => window.history.go(steps) },
+		closeTopOverlay
+	);
+	$effect(() => overlayHistory.sync(openSheets));
 
 	function handlePopState(event: PopStateEvent) {
-		if (!overlayHistoryEntry || event.state?.traceOverlay) return;
-		overlayHistoryEntry = false;
-		closeTopOverlay();
+		overlayHistory.popped(event.state);
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape' && overlayOpen) closeTopOverlay();
+		if (event.key === 'Escape' && openSheets) closeTopOverlay();
 	}
 
 	function closeTopOverlay() {
@@ -432,12 +399,6 @@
 			noticeAction = null;
 			if (action === 'undo') recentlyDeleted = [];
 		}, duration);
-	}
-
-	function stopHardware() {
-		if (recorder?.state === 'recording') recorder.stop();
-		stream?.getTracks().forEach((track) => track.stop());
-		stream = null;
 	}
 
 	function processTranscript(value: string) {
@@ -465,54 +426,11 @@
 		liveTranscript = '';
 	}
 
-	function completeCapture(value?: string) {
-		if (finishing) return;
-		finishing = true;
-		stopping = false;
-		if (stopTimeout !== undefined) {
-			window.clearTimeout(stopTimeout);
-			stopTimeout = undefined;
-		}
-		if (restartTimeout !== undefined) {
-			window.clearTimeout(restartTimeout);
-			restartTimeout = undefined;
-		}
-		recognition?.stop();
-		stopHardware();
-		processTranscript(value || transcript);
-		recognition = null;
-		window.setTimeout(() => (finishing = false), 800);
-	}
-
-	function requestStop() {
-		if (stopping || finishing) return;
-		stopping = true;
-		captureState = 'processing';
-		stopHardware();
-		if (!recognition) {
-			completeCapture();
-			return;
-		}
-		recognition.stop();
-		// Mobile Chrome may deliver its final recognition result after stop() resolves.
-		stopTimeout = window.setTimeout(() => completeCapture(transcript), 1800);
-	}
-
-	async function startCapture() {
+	function startCapture() {
 		captureMessage = '';
 		showManual = false;
 		liveTranscript = '';
-		transcript = '';
-		recognitionPrefix = '';
-		finishing = false;
-		stopping = false;
-		if (stopTimeout !== undefined) window.clearTimeout(stopTimeout);
-		if (restartTimeout !== undefined) window.clearTimeout(restartTimeout);
-		stopTimeout = undefined;
-		restartTimeout = undefined;
-		recognition = null;
-		const speechWindow = window as SpeechWindow;
-		const Recognition = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
+		const Recognition = speechRecognition();
 		if (!Recognition) {
 			// Without speech recognition there is nothing to turn audio into text, so do not pretend to record.
 			setCaptureMethod('type');
@@ -520,66 +438,44 @@
 			return;
 		}
 		captureState = 'requesting';
-		try {
-			stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-			haptic(8);
-			if (typeof MediaRecorder !== 'undefined') {
-				recorder = new MediaRecorder(stream);
-				recorder.start();
-			}
-			recognition = new Recognition();
-			recognition.lang = captureLanguage;
-			recognition.continuous = true;
-			recognition.interimResults = true;
-			recognition.onresult = (event) => {
-				let combined = '';
-				for (let index = 0; index < event.results.length; index += 1) {
-					combined += event.results[index][0].transcript;
-				}
-				transcript = [recognitionPrefix, combined.trim()].filter(Boolean).join(' ');
-				liveTranscript = transcript;
-				captureMessage = '';
-			};
-			recognition.onerror = (event) => {
-				if (finishing || stopping || event.error === 'aborted') return;
-				if (event.error === 'no-speech' || event.error === 'network') {
-					captureMessage = 'Still listening… tap the microphone when you are done.';
-					return;
-				}
-				captureMessage = 'Live transcription stopped unexpectedly. Try again, or use keyboard dictation below.';
-				completeCapture();
-			};
-			recognition.onend = () => {
-				if (finishing) return;
-				if (stopping) {
-					if (transcript) completeCapture(transcript);
-					return;
-				}
-				if (captureState !== 'listening') return;
-				recognitionPrefix = transcript.trim();
-				restartTimeout = window.setTimeout(() => {
-					if (!recognition || captureState !== 'listening' || stopping || finishing) return;
-					try {
-						recognition.start();
-					} catch {
-						captureMessage = 'Speech recognition paused. Tap the microphone to finish this entry.';
-					}
-				}, 180);
-			};
-			recognition.start();
-			captureState = 'listening';
-		} catch {
-			captureState = 'idle';
+		speech = startSpeech({
+			Recognition,
+			language: captureLanguage,
+			openMicrophone: async () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }),
+			onListening: () => {
+				captureState = 'listening';
+				haptic(8);
+			},
+			onText: (text) => (liveTranscript = text),
+			onEnd: finishSpeech
+		});
+	}
+
+	function finishSpeech({ text, reason }: SpeechEnd) {
+		speech = null;
+		if (reason === 'done') return processTranscript(text);
+		captureState = 'idle';
+		liveTranscript = '';
+		if (reason === 'blocked') {
 			captureMessage = 'Microphone access is needed. Allow it and try again, or use keyboard dictation below.';
-			showManual = false;
+			return;
 		}
+		// Hand over to typing with whatever was heard, so nothing has to be said twice.
+		showManual = true;
+		if (text) manualText = text;
+		captureMessage =
+			reason === 'offline'
+				? 'Speech needs a connection. Type instead, or try again when you are online.'
+				: 'Speech recognition stopped unexpectedly. Type instead, or try again.';
+		window.requestAnimationFrame(() => manualInput?.focus());
 	}
 
 	function handleMic() {
-		if (captureState === 'idle') void startCapture();
+		if (captureState === 'idle') startCapture();
 		else if (captureState === 'listening') {
 			haptic([8, 35, 8]);
-			requestStop();
+			captureState = 'processing';
+			speech?.stop();
 		}
 	}
 
@@ -590,18 +486,14 @@
 	}
 
 	function closeCapture() {
-		if (captureState === 'processing') return;
-		finishing = true;
-		recognition?.abort();
-		recognition = null;
-		stopHardware();
+		speech?.cancel();
+		speech = null;
 		captureState = 'idle';
 		liveTranscript = '';
 		captureOpen = false;
 		captureMessage = '';
 		answer = null;
 		askedText = '';
-		window.setTimeout(() => (finishing = false), 200);
 	}
 
 	/** Questions go to Ask Trace instead of becoming a new trace. */
@@ -1324,7 +1216,11 @@
 	function reinterpretEditedCapture() {
 		if (!editingEntry?.transcript.trim()) return;
 		const current = editingEntry;
-		const interpreted = interpretEntry(current.transcript.trim(), new Date(), { knownPeople, commands });
+		const interpreted = reinterpretEntry(current, { knownPeople, commands });
+		if (interpreted.destination === 'List') {
+			editInterpretationMessage = 'This reads as shopping items. Use Capture to add them to the list. Nothing was changed here.';
+			return;
+		}
 		const occurrenceDate = interpreted.scheduledDates?.[current.occurrenceIndex || 0] || interpreted.scheduledDate;
 		const { scheduledDates: _scheduledDates, ...singleOccurrence } = interpreted;
 		editingEntry = {
@@ -1516,7 +1412,7 @@
 		{#if captureOpen && !draft}
 		<div class="capture-sheet-backdrop" role="presentation">
 			<section class="capture-sheet" aria-label="Quick capture">
-				<header><span>Quick capture</span><button type="button" onclick={closeCapture} disabled={captureState === 'processing'}>Close</button></header>
+				<header><span>Quick capture</span><button type="button" onclick={closeCapture}>Close</button></header>
 		<div class="capture-methods" aria-label="Choose a capture method">
 			<button type="button" class={{ active: !showManual }} onclick={() => setCaptureMethod('voice')} disabled={captureState !== 'idle'} aria-pressed={!showManual}><span class="voice-method-icon" aria-hidden="true"><i></i></span>Speak</button>
 			<button type="button" class={{ active: showManual }} onclick={() => setCaptureMethod('type')} disabled={captureState !== 'idle'} aria-pressed={showManual}><span aria-hidden="true">⌨</span>Type or dictate</button>
@@ -1702,6 +1598,8 @@
 						<button type="button" onclick={exportBackup} disabled={exportingBackup}><span>↓</span><div><b>{exportingBackup ? 'Exporting…' : 'Export backup'}</b><small>One file with every entry, position and photo. It is not encrypted.</small></div></button>
 						<label class={{ disabled: restoringBackup }}><span>↑</span><div><b>{restoringBackup ? 'Restoring…' : 'Restore backup'}</b><small>Merge a previous Trace backup into this device</small></div><input type="file" accept="application/zip,.zip,application/json,.json" disabled={restoringBackup} onchange={restoreBackup} /></label>
 					</div>
+					{#if backupMessage}<p class="data-message success" role="status"><span>✓</span>{backupMessage}</p>{/if}
+					{#if backupError}<p class="data-message error" role="alert"><span>!</span>{backupError}</p>{/if}
 					<p class="merge-note"><span>i</span>Restore never deletes anything. If an entry is in both places, the newest version is kept.</p>
 					<section class="command-settings" aria-labelledby="command-settings-title">
 						<h3 id="command-settings-title">Command words</h3>
@@ -1721,8 +1619,6 @@
 						{#if commandError}<p class="data-message error" role="alert"><span>!</span>{commandError}</p>{/if}
 						<button class="command-reset" type="button" onclick={restoreDefaultCommands}>Restore the default words</button>
 					</section>
-					{#if backupMessage}<p class="data-message success" role="status"><span>✓</span>{backupMessage}</p>{/if}
-					{#if backupError}<p class="data-message error" role="alert"><span>!</span>{backupError}</p>{/if}
 					<button class="data-done" type="button" onclick={() => (showDataTools = false)}>Done</button>
 				</div>
 			</div>

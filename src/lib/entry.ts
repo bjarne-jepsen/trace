@@ -856,6 +856,11 @@ export function interpretEntry(transcript: string, now = new Date(), options: In
 	return draftFor(text, classification, today, todayKey);
 }
 
+/** Reads an edited capture again. "I går" still means the day before it was captured, not the day before today. */
+export function reinterpretEntry(entry: TimelineEntry, options: InterpretOptions = {}) {
+	return interpretEntry(entry.transcript, new Date(entry.capturedAt), options);
+}
+
 function commandDraft(
 	text: string,
 	command: CommandWord,
