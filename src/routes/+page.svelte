@@ -329,10 +329,8 @@
 			commands = DEFAULT_COMMANDS;
 		}
 		showManual = window.localStorage.getItem('trace-capture-method') === 'type';
-		const storedLanguage = window.localStorage.getItem('trace-capture-language');
-		captureLanguage = storedLanguage === 'en-US' || storedLanguage === 'da-DK'
-			? storedLanguage
-			: navigator.language.toLocaleLowerCase().startsWith('da') ? 'da-DK' : 'en-US';
+		// Danish unless English was chosen in Trace. The phone's own language says nothing about the language spoken to it.
+		captureLanguage = window.localStorage.getItem('trace-capture-language') === 'en-US' ? 'en-US' : 'da-DK';
 		const launch = new URL(window.location.href);
 		const captureMode = launch.searchParams.get('capture');
 		const checkin = launch.searchParams.get('checkin');
