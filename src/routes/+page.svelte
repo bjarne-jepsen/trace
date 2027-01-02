@@ -399,12 +399,12 @@
 		}, duration);
 	}
 
-	function processTranscript(value: string) {
+	function processTranscript(value: string, details = '') {
 		const cleaned = value.trim();
 		if (!cleaned) {
 			captureState = 'idle';
 			showManual = false;
-			captureMessage = "Chrome didn't return a transcript. Try again, or use keyboard dictation below.";
+			captureMessage = `Chrome heard no words. Try again, or use keyboard dictation below.${details ? ` (${details})` : ''}`;
 			return;
 		}
 		liveTranscript = cleaned;
@@ -449,13 +449,13 @@
 		});
 	}
 
-	function finishSpeech({ text, reason }: SpeechEnd) {
+	function finishSpeech({ text, reason, details }: SpeechEnd) {
 		speech = null;
-		if (reason === 'done') return processTranscript(text);
+		if (reason === 'done') return processTranscript(text, details);
 		captureState = 'idle';
 		liveTranscript = '';
 		if (reason === 'blocked') {
-			captureMessage = 'Microphone access is needed. Allow it and try again, or use keyboard dictation below.';
+			captureMessage = `Microphone access is needed. Allow it and try again, or use keyboard dictation below. (${details})`;
 			return;
 		}
 		// Hand over to typing with whatever was heard, so nothing has to be said twice.
@@ -464,7 +464,7 @@
 		captureMessage =
 			reason === 'offline'
 				? 'Speech needs a connection. Type instead, or try again when you are online.'
-				: 'Speech recognition stopped unexpectedly. Type instead, or try again.';
+				: `Speech recognition stopped unexpectedly. Type instead, or try again. (${details})`;
 		window.requestAnimationFrame(() => manualInput?.focus());
 	}
 
