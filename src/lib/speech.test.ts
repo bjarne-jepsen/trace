@@ -38,7 +38,7 @@ describe('a recording', () => {
 		speech.stop();
 		expect(log.micOpen).toBe(false);
 		await wait(20);
-		expect(log.ends).toEqual([{ text: 'Tinnitus seks', reason: 'done' }]);
+		expect(log.ends).toMatchObject([{ text: 'Tinnitus seks', reason: 'done' }]);
 	});
 
 	test('cancelled while permission is pending: the microphone closes and nothing starts', async () => {
@@ -81,9 +81,30 @@ describe('a recording', () => {
 		expect(recording.log).toMatchObject({ starts: 1, aborted: true, ends: [] });
 	});
 
+	test('words that arrive after Chrome says it has ended are still delivered', async () => {
+		const { log, speech, say } = setup();
+		await wait();
+		speech.stop();
+		await wait(20);
+		expect(log.ends).toEqual([]);
+		say('Tinnitus seks');
+		await wait(1900);
+		expect(log.ends).toMatchObject([{ text: 'Tinnitus seks', reason: 'done' }]);
+	});
+
+	test('when nothing was heard, it tells what Chrome reported', async () => {
+		const recording = setup();
+		await wait();
+		recording.recognition.onerror({ error: 'no-speech' });
+		recording.speech.stop();
+		await wait(1900);
+		expect(recording.log.ends).toMatchObject([{ text: '', reason: 'done' }]);
+		expect(recording.log.ends[0].details).toMatch(/^da-DK, \d+ s, no-speech$/);
+	});
+
 	test('no access to the microphone is reported', async () => {
 		const { log } = setup({ permission: Promise.reject(new Error('denied')) });
 		await wait(5);
-		expect(log.ends).toEqual([{ text: '', reason: 'blocked' }]);
+		expect(log.ends).toMatchObject([{ text: '', reason: 'blocked' }]);
 	});
 });

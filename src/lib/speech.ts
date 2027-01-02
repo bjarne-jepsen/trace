@@ -15,7 +15,12 @@ export type Recognition = {
 export type RecognitionConstructor = new () => Recognition;
 
 /** "offline": the speech service could not be reached. "blocked": no access to the microphone. */
-export type SpeechEnd = { text: string; reason: 'done' | 'offline' | 'blocked' | 'failed' };
+export type SpeechEnd = {
+	text: string;
+	reason: 'done' | 'offline' | 'blocked' | 'failed';
+	/** Language, length and the last thing Chrome reported, to explain a recording without words. */
+	details: string;
+};
 
 export type SpeechOptions = {
 	Recognition: RecognitionConstructor;
@@ -44,6 +49,8 @@ export function startSpeech(options: SpeechOptions) {
 	let earlier = '';
 	let stopping = false;
 	let ended = false;
+	let lastError = '';
+	const startedAt = Date.now();
 
 	function releaseMicrophone() {
 		stream?.getTracks().forEach((track) => track.stop());
@@ -60,7 +67,8 @@ export function startSpeech(options: SpeechOptions) {
 	function end(reason: SpeechEnd['reason']) {
 		if (ended) return;
 		close();
-		options.onEnd({ text: text.trim(), reason });
+		const details = `${options.language}, ${Math.round((Date.now() - startedAt) / 1000)} s, ${lastError || 'no error'}`;
+		options.onEnd({ text: text.trim(), reason, details });
 	}
 
 	function listen(current: Recognition) {
@@ -74,13 +82,18 @@ export function startSpeech(options: SpeechOptions) {
 			options.onText(text);
 		};
 		current.onerror = ({ error }) => {
+			if (!ended) lastError = error || 'unknown error';
 			// A pause in speaking is not an error, and recognition restarts by itself when it ends.
 			if (ended || stopping || error === 'no-speech' || error === 'aborted') return;
 			end(error === 'network' ? 'offline' : error === 'not-allowed' || error === 'service-not-allowed' || error === 'audio-capture' ? 'blocked' : 'failed');
 		};
 		current.onend = () => {
 			if (ended) return;
-			if (stopping) return end('done');
+			if (stopping) {
+				// Without any words yet, the wait in stop() gives Chrome time to deliver them late.
+				if (text) end('done');
+				return;
+			}
 			earlier = text.trim();
 			timer = setTimeout(() => {
 				try {
